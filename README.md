@@ -48,8 +48,8 @@ Open <http://127.0.0.1:5678> for the Explorer, or send queries to `POST /graphql
 ## Install
 
 - **Binaries.** Download the archive for your platform from the
-  [Releases](https://github.com/tifosiblack/rustgraphile/releases) page. Linux (x86_64, arm64) and macOS
-  (Apple silicon, Intel) are published. Each archive has a `.sha256` file next to it.
+  [Releases](https://github.com/tifosiblack/rustgraphile/releases) page. Linux (x86_64, arm64), macOS
+  (Apple silicon, Intel) and Windows (x86_64) are published. Each archive has a `.sha256` file next to it.
 - **Container.** Each release publishes `ghcr.io/tifosiblack/rustgraphile`:
 
   ```sh

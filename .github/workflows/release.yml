@@ -39,10 +39,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -54,16 +56,25 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p rustgraphile --target ${{ matrix.target }}
       - name: Package
+        shell: bash
         run: |
           name=rustgraphile-${{ github.ref_name }}-${{ matrix.target }}
+          exe=rustgraphile
+          if [ "${{ runner.os }}" = "Windows" ]; then exe=rustgraphile.exe; fi
           mkdir "$name"
-          cp target/${{ matrix.target }}/release/rustgraphile LICENSE-MIT LICENSE-APACHE README.md "$name"/
-          tar -czf "$name.tar.gz" "$name"
-          openssl dgst -sha256 -r "$name.tar.gz" > "$name.tar.gz.sha256"
+          cp "target/${{ matrix.target }}/release/$exe" LICENSE-MIT LICENSE-APACHE README.md "$name"/
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "$name.zip" "$name" > /dev/null
+            archive="$name.zip"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            archive="$name.tar.gz"
+          fi
+          openssl dgst -sha256 -r "$archive" > "$archive.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: rustgraphile-${{ github.ref_name }}-${{ matrix.target }}.tar.gz*
+          path: rustgraphile-${{ github.ref_name }}-${{ matrix.target }}.*
           if-no-files-found: error
 
   docker:
