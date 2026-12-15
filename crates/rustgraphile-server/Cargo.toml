@@ -13,7 +13,7 @@ arc-swap = "1"
 async-graphql = "7.2"
 async-graphql-axum = "7.2"
 axum = "0.8"
-deadpool-postgres = "0.14"
+deadpool-postgres = "0.15"
 jsonwebtoken = "9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustgraphile-model = { version = "0.1.0", path = "../rustgraphile-model" }
