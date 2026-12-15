@@ -13,7 +13,7 @@
     "@graphile-contrib/pg-order-by-related": "2.0.0-rc.2",
     "@graphile/pg-aggregates": "0.2.0-rc.2",
     "@graphile/simplify-inflection": "9.0.1",
-    "graphql": "^16.11.0",
+    "graphql": "^17.1.0",
     "postgraphile": "5.3.0",
     "postgraphile-plugin-connection-filter": "4.0.1"
   }
