@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 tokio = { workspace = true, features = ["rt"] }
 tokio-postgres.workspace = true
-tokio-postgres-rustls = "0.13"
+tokio-postgres-rustls = "0.14"
 rustls = "0.23"
 rustls-native-certs = "0.8"
 thiserror.workspace = true

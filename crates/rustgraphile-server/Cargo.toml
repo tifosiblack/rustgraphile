@@ -13,8 +13,8 @@ arc-swap = "1"
 async-graphql = "7.2"
 async-graphql-axum = "7.2"
 axum = "0.8"
-deadpool-postgres = "0.14"
-jsonwebtoken = "9"
+deadpool-postgres = "0.15"
+jsonwebtoken = "12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustgraphile-model = { version = "0.1.0", path = "../rustgraphile-model" }
 rustgraphile-schema = { version = "0.1.0", path = "../rustgraphile-schema" }
@@ -31,6 +31,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1"
-jsonwebtoken = "9"
+jsonwebtoken = "12"
 ring = "0.17"
 tower = { version = "0.5", features = ["util"] }

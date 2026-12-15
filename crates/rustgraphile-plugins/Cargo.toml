@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 rustgraphile-model = { path = "../rustgraphile-model" }
 rustgraphile-schema = { path = "../rustgraphile-schema" }
-object_store = { version = "0.12", features = ["aws", "azure"] }
+object_store = { version = "0.14", features = ["aws", "azure"] }
 url = "2"
 
 [dev-dependencies]
