@@ -344,6 +344,52 @@ mod tests {
         assert_eq!(claims["sub"], "7");
     }
 
+    /// Serves `body` with `status` at `/jwks.json` on a local port, and returns its URL.
+    async fn serve_jwks(status: axum::http::StatusCode, body: String) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/jwks.json", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/jwks.json",
+            axum::routing::get(move || {
+                let body = body.clone();
+                async move { (status, body) }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_jwks_fetched_over_http_verifies_tokens() {
+        let (jwks, token) = ed25519("key-1", json!({ "role": "rustgraphile_user", "sub": "9" }));
+        let url = serve_jwks(
+            axum::http::StatusCode::OK,
+            serde_json::to_string(&jwks).unwrap(),
+        )
+        .await;
+        let source = JwksSource::from_url(&url).await.expect("fetched");
+        let config = JwtConfig {
+            jwks: Some(source),
+            ..JwtConfig::default()
+        };
+        let claims = config
+            .authenticate(&headers(&format!("Bearer {token}")))
+            .await
+            .unwrap();
+        assert_eq!(claims["sub"], "9");
+    }
+
+    #[tokio::test]
+    async fn a_jwks_url_that_does_not_answer_with_success_is_an_error() {
+        let url = serve_jwks(axum::http::StatusCode::NOT_FOUND, "not found".to_owned()).await;
+        let Err(err) = JwksSource::from_url(&url).await else {
+            panic!("a 404 must not load a JWKS")
+        };
+        assert!(err.contains("could not fetch the JWKS"), "{err}");
+    }
+
     #[tokio::test]
     async fn an_hmac_token_cannot_use_a_jwks_as_its_secret() {
         let (jwks, _) = ed25519("key-1", json!({}));
