@@ -16,9 +16,9 @@ axum = "0.8"
 deadpool-postgres = "0.15"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-rustgraphile-model = { version = "0.1.0", path = "../rustgraphile-model" }
-rustgraphile-schema = { version = "0.1.0", path = "../rustgraphile-schema" }
-rustgraphile-sql = { version = "0.1.0", path = "../rustgraphile-sql" }
+rustgraphile-model = { version = "0.2.0", path = "../rustgraphile-model" }
+rustgraphile-schema = { version = "0.2.0", path = "../rustgraphile-schema" }
+rustgraphile-sql = { version = "0.2.0", path = "../rustgraphile-sql" }
 rustgraphile-introspect = { path = "../rustgraphile-introspect" }
 serde = "1"
 serde_json = "1"

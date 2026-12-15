@@ -3,7 +3,7 @@
 All notable changes to Rustgraphile are listed here. The project follows [semantic versioning](https://semver.org/)
 from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog describes.
 
-## Unreleased
+## 0.2.0
 
 - **Added:** the `postgis` plugin, as `@graphile/postgis` does for PostGraphile v4. `geometry` and `geography` columns
   are typed by subtype and SRID (`GeometryPoint`, `GeographyPointZ`, `GeometryInterface`), read with `geojson`, `srid`,

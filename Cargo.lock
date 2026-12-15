@@ -2514,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "rustgraphile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-graphql",
  "clap",
@@ -2530,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "rustgraphile-introspect"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustls",
  "rustls-native-certs",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "rustgraphile-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustgraphile-introspect",
  "thiserror",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "rustgraphile-plugins"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "object_store",
  "rustgraphile-model",
@@ -2563,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "rustgraphile-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-graphql",
  "base64 0.23.1",
@@ -2581,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "rustgraphile-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arc-swap",
  "async-graphql",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "rustgraphile-sql"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
