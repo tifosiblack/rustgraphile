@@ -192,6 +192,76 @@ impl FilterPlugin for CompareFilterPlugin {
     }
 }
 
+/// A filter plugin for operators written as SQL templates, for conditions that no [`Op`] covers.
+/// In a template, `{column}` is the filtered column and `{value}` the operator's value, which is
+/// always sent as a bound parameter, never spliced into the SQL:
+///
+/// ```ignore
+/// config.plugins.push(Arc::new(
+///     SqlFilterPlugin::new("regex", &[Scalar::String])
+///         .text_operator("matchesRegex", "{column} ~ {value}"),
+/// ));
+/// config.plugins.push(Arc::new(
+///     SqlFilterPlugin::new("divisible-by", &[Scalar::Int, Scalar::BigInt])
+///         .operator("divisibleBy", "{column} % {value} = 0"),
+/// ));
+/// ```
+///
+/// The template is trusted SQL: write it in code, never from user input.
+#[derive(Debug, Clone)]
+pub struct SqlFilterPlugin {
+    name: &'static str,
+    scalars: Vec<Scalar>,
+    operators: Vec<Operator>,
+}
+
+impl SqlFilterPlugin {
+    /// A plugin named `name` whose operators apply to the filters of `scalars`.
+    pub fn new(name: &'static str, scalars: &[Scalar]) -> Self {
+        Self {
+            name,
+            scalars: scalars.to_vec(),
+            operators: Vec::new(),
+        }
+    }
+
+    /// Adds `exposed`, whose value has the column's GraphQL type and is cast to the column's SQL
+    /// type, such as `divisibleBy: Int` with `{column} % {value} = 0`.
+    pub fn operator(mut self, exposed: &'static str, template: &'static str) -> Self {
+        self.operators.push(Operator {
+            name: exposed,
+            value: ValueType::Scalar,
+            lowering: Lowering::Compare(Op::Template(template)),
+        });
+        self
+    }
+
+    /// Adds `exposed`, whose value is a `String` sent as SQL `text` whatever the column's type,
+    /// such as `matchesRegex: String` with `{column} ~ {value}`.
+    pub fn text_operator(mut self, exposed: &'static str, template: &'static str) -> Self {
+        self.operators.push(Operator {
+            name: exposed,
+            value: ValueType::Text,
+            lowering: Lowering::Text(Op::Template(template)),
+        });
+        self
+    }
+}
+
+impl FilterPlugin for SqlFilterPlugin {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn operators(&self, scalar: Scalar) -> Vec<Operator> {
+        if self.scalars.contains(&scalar) {
+            self.operators.clone()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// The plugins every schema starts with.
 pub fn builtin_plugins() -> Vec<Arc<dyn FilterPlugin>> {
     vec![

@@ -1,5 +1,7 @@
 //! `orderBy:` enum and sort-key parsing for root connections.
 
+use std::fmt::Debug;
+
 use async_graphql::dynamic::{Enum, EnumItem, InputValue, TypeRef};
 use async_graphql::{Name, Value};
 use rustgraphile_model::introspect::ResourceKind;
@@ -17,6 +19,159 @@ pub struct RelatedOrderOptions {
     pub column_aggregates: bool,
     /// How many relations to follow from the sorted table. 1 sorts by direct relations only.
     pub depth: usize,
+}
+
+/// One `orderBy` value a plugin adds: the enum value, such as `NEWEST_FIRST`, and the keys it
+/// sorts by, in order. A key's `column` is a SQL column name of the sorted table. The primary key is
+/// appended as a tie-breaker, as for the generated values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderValue {
+    pub name: String,
+    pub keys: Vec<OrderKey>,
+}
+
+impl OrderValue {
+    pub fn new(name: impl Into<String>, keys: impl IntoIterator<Item = OrderKey>) -> Self {
+        Self {
+            name: name.into(),
+            keys: keys.into_iter().collect(),
+        }
+    }
+}
+
+/// A source of extra `orderBy` values. Push one onto `SchemaOptions::order_by`; plugins run in
+/// order, after the generated values.
+pub trait OrderByPlugin: Send + Sync + Debug {
+    /// Identifies the plugin in debug output and in build errors.
+    fn name(&self) -> &'static str;
+
+    /// The values this plugin adds to `resource`'s `<Type>OrderBy` enum. A name the enum already
+    /// has, or a key naming a column the table does not have, fails the schema build.
+    fn order_values(&self, model: &Model, resource: &ModelResource) -> Vec<OrderValue>;
+}
+
+/// An [`OrderByPlugin`] declared value by value, without implementing the trait by hand. Tables
+/// are named `table` or `schema.table`, and columns by their SQL names:
+///
+/// ```ignore
+/// options.order_by.push(Arc::new(
+///     CustomOrderBy::new("custom-sorts")
+///         // `NEWEST_FIRST`: one value with its own keys and directions.
+///         .value("users", "NEWEST_FIRST", [OrderKey::desc("created_at")])
+///         // `STATUS_THEN_TITLE_ASC` and `STATUS_THEN_TITLE_DESC`.
+///         .columns("posts", "STATUS_THEN_TITLE", &["status", "title"]),
+/// ));
+/// ```
+///
+/// The values bypass the index check of the generated ones, so they can sort by any column.
+#[derive(Debug, Clone)]
+pub struct CustomOrderBy {
+    name: &'static str,
+    values: Vec<(String, OrderValue)>,
+}
+
+impl CustomOrderBy {
+    pub fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            values: Vec::new(),
+        }
+    }
+
+    /// Adds `value` to `table`'s `orderBy`, sorting by `keys` in order.
+    pub fn value(
+        mut self,
+        table: &str,
+        value: &str,
+        keys: impl IntoIterator<Item = OrderKey>,
+    ) -> Self {
+        self.values
+            .push((table.to_owned(), OrderValue::new(value, keys)));
+        self
+    }
+
+    /// Adds `<value>_ASC` and `<value>_DESC` to `table`'s `orderBy`, sorting by `columns` in order,
+    /// all ascending or all descending.
+    pub fn columns(self, table: &str, value: &str, columns: &[&str]) -> Self {
+        let asc = columns
+            .iter()
+            .map(|c| OrderKey::asc(*c))
+            .collect::<Vec<_>>();
+        let desc = columns
+            .iter()
+            .map(|c| OrderKey::desc(*c))
+            .collect::<Vec<_>>();
+        self.value(table, &format!("{value}_ASC"), asc)
+            .value(table, &format!("{value}_DESC"), desc)
+    }
+}
+
+impl OrderByPlugin for CustomOrderBy {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn order_values(&self, _model: &Model, resource: &ModelResource) -> Vec<OrderValue> {
+        self.values
+            .iter()
+            .filter(|(table, _)| {
+                *table == resource.table
+                    || *table == format!("{}.{}", resource.schema, resource.table)
+            })
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+}
+
+/// Checks the values that [`OrderByPlugin`]s add to `resource`: each is a valid enum value that is
+/// not taken, with at least one key, and its column keys name columns of the table.
+pub(crate) fn check_plugin_values(
+    model: &Model,
+    resource: &ModelResource,
+    filters: &FilterSchema,
+) -> Result<(), String> {
+    let mut taken: Vec<String> = builtin_order_values(model, resource, filters)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let enum_name = order_type_name(resource);
+    for plugin in filters.order_plugins() {
+        for value in plugin.order_values(model, resource) {
+            let plugin = plugin.name();
+            let name = &value.name;
+            let valid = name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !matches!(name.as_str(), "true" | "false" | "null");
+            if !valid {
+                return Err(format!(
+                    "order-by plugin `{plugin}` adds `{name}` to `{enum_name}`, which is not a valid enum value"
+                ));
+            }
+            if taken.contains(name) {
+                return Err(format!(
+                    "order-by plugin `{plugin}` adds `{name}` to `{enum_name}`, which already has it"
+                ));
+            }
+            if value.keys.is_empty() {
+                return Err(format!(
+                    "order-by plugin `{plugin}` adds `{name}` to `{enum_name}` without sort keys"
+                ));
+            }
+            if let Some(key) = value.keys.iter().find(|key| {
+                key.related.is_none() && !resource.fields.iter().any(|f| f.column == key.column)
+            }) {
+                return Err(format!(
+                    "order-by plugin `{plugin}` sorts `{enum_name}.{name}` by `{}`, which `{}.{}` does not have",
+                    key.column, resource.schema, resource.table
+                ));
+            }
+            taken.push(value.name);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn order_type_name(resource: &ModelResource) -> String {
@@ -46,9 +201,27 @@ fn orderable(codec: &Codec) -> bool {
     matches!(codec.base(), Codec::Scalar(scalar) if !matches!(scalar, Scalar::Json | Scalar::Hstore | Scalar::Bytes))
 }
 
+/// `(enum value, sort keys)` pairs: the generated ones, then those of the [`OrderByPlugin`]s. A
+/// plugin value whose name is taken is left out; [`check_plugin_values`] rejects it at build time.
+fn order_values(
+    model: &Model,
+    resource: &ModelResource,
+    filters: &FilterSchema,
+) -> Vec<(String, Vec<OrderKey>)> {
+    let mut values = builtin_order_values(model, resource, filters);
+    for plugin in filters.order_plugins() {
+        for value in plugin.order_values(model, resource) {
+            if !values.iter().any(|(name, _)| *name == value.name) {
+                values.push((value.name, value.keys));
+            }
+        }
+    }
+    values
+}
+
 /// `(enum value, sort keys)` pairs such as `CREATED_AT_DESC`. `NATURAL` has no keys: rows come in
 /// no particular order. `PRIMARY_KEY_ASC` sorts by every primary key column.
-fn order_values(
+fn builtin_order_values(
     model: &Model,
     resource: &ModelResource,
     filters: &FilterSchema,

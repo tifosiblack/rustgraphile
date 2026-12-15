@@ -14,5 +14,8 @@ async-graphql = "7.2"
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 
+[dev-dependencies]
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+
 [lints]
 workspace = true

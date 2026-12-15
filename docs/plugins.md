@@ -196,6 +196,60 @@ options.filter.plugins.push(Arc::new(CompareFilterPlugin::new(
 For operators that need more than a comparison, implement `FilterPlugin` with `operators` (scalar types) or
 `kind_operators` (arrays, ranges, `tsvector` and the other non-scalar kinds).
 
+### Adding SQL operators
+
+`SqlFilterPlugin` adds operators written as SQL templates, for conditions no comparison covers. `{column}` is the
+filtered column and `{value}` the operator's value, which is always sent as a bound parameter, never spliced into the
+SQL. Each placeholder may appear more than once:
+
+```rust
+options.filter.plugins.push(Arc::new(
+    SqlFilterPlugin::new("regex", &[Scalar::String])
+        .text_operator("matchesRegex", "{column} ~ {value}"),
+));
+options.filter.plugins.push(Arc::new(
+    SqlFilterPlugin::new("divisible-by", &[Scalar::Int, Scalar::BigInt])
+        .operator("divisibleBy", "{column} % NULLIF({value}, 0) = 0"),
+));
+```
+
+```graphql
+{ allUsers(filter: { username: { matchesRegex: "^a" } }) { nodes { username } } }
+```
+
+`operator` takes a value of the column's type, cast to the column's SQL type. `text_operator` takes a `String`,
+sent as `text` whatever the column's type. The template itself is trusted SQL: write it in code, never from
+user input. A template that cannot use an index, such as a regular expression, scans the rows the other
+conditions keep.
+
+### Adding `orderBy` values
+
+`CustomOrderBy` adds values to a table's `<Type>OrderBy` enum without implementing `OrderByPlugin` by hand.
+Tables are named `table` or `schema.table`, and columns by their SQL names. `value` adds one value with its
+own keys and directions, and `columns` adds an `_ASC` and a `_DESC` value:
+
+```rust
+use rustgraphile_schema::sql::OrderKey;
+
+options.order_by.push(Arc::new(
+    CustomOrderBy::new("custom-sorts")
+        .value("users", "NEWEST_FIRST", [OrderKey::desc("created_at"), OrderKey::asc("username")])
+        .columns("posts", "STATUS_THEN_TITLE", &["status", "title"]),
+));
+```
+
+```graphql
+{ allPosts(orderBy: [STATUS_THEN_TITLE_DESC]) { nodes { headline } } }
+```
+
+The primary key is appended as a tie-breaker, as for the generated values. Custom values skip the index
+check, so they can sort by any column; sorting by an unindexed column scans the table. A value whose name the
+enum already has, that is not a valid enum value, that has no keys, or that names a column the table does
+not have fails the schema build with the plugin's name.
+
+For values computed from the model, such as one per column, implement `OrderByPlugin`: its `order_values`
+returns the `OrderValue`s for each table, and runs after the generated values and earlier plugins.
+
 ### `aggregates`
 
 Follows `@graphile/pg-aggregates` (v5). Adds an `aggregates` field to every table connection, root,
@@ -497,7 +551,7 @@ wrapped generically.
 
 ## Writing your own plugin
 
-A plugin is a Rust type in your own crate. Depend on the library crates and implement one of three traits:
+A plugin is a Rust type in your own crate. Depend on the library crates and implement one of four traits:
 
 - `rustgraphile_model::ModelPlugin` changes the model before the schema is built: rename fields, change
   a table's behavior, or name the archive column.
@@ -505,19 +559,51 @@ A plugin is a Rust type in your own crate. Depend on the library crates and impl
   fields (`query_fields`, `object_fields`, `types`, `subscription_fields`), or sets schema options
   before generation (`configure`).
 - `rustgraphile_schema::filter::FilterPlugin` adds operators to the filter inputs. Push it onto
-  `FilterConfig::plugins`.
+  `FilterConfig::plugins`, or use the `CompareFilterPlugin` and `SqlFilterPlugin` helpers.
+- `rustgraphile_schema::OrderByPlugin` adds `orderBy` values. Push it onto `SchemaOptions::order_by`, or use
+  the `CustomOrderBy` helper.
 
 The plugin crates are re-exported (`rustgraphile_schema::async_graphql`, `rustgraphile_schema::model`,
 `rustgraphile_schema::sql`, `rustgraphile_model::introspect`), so you can use the same versions. A complete
-example is in `examples/custom-plugin`, including a `Heartbeat` plugin that adds a type and a subscription, and a `RowChanges` plugin that streams one table's row changes as `rowChanged(table:)`. It depends only on the public API and is tested against the fixture
+example is in `examples/custom-plugin`. It depends only on the public API and is tested against the fixture
 database:
+
+| example | kind | shows |
+|---|---|---|
+| `HideTable` | model | turning a table off |
+| `ListInflection` | model | a naming scheme: `userList`, `Post.author`, `User.postsAsAuthor`, `userByNodeId` |
+| `ServerVersion` | schema | a root field |
+| `Heartbeat` | schema | a new type and a subscription |
+| `RowChanges` | schema | streaming one table's row changes as `rowChanged(table:)` |
+| `ImageUploads`, `ImageStore` | schema, upload store | an upload store that accepts images only, checked by their bytes, and writes them to a directory under a content hash |
+| `DifferentFrom` | filter | an operator, written by hand |
+| `regex_filter`, `divisible_by_filter` | filter | SQL-template operators with `SqlFilterPlugin` |
+| `custom_sorts` | order by | sorts declared with `CustomOrderBy` |
+| `UnindexedColumnsOrder` | order by | an `OrderByPlugin` that sorts by every unindexed column |
 
 ```rust
 let mut options = SchemaOptions::default();
 options.apply(Arc::new(ServerVersion("1.0.0")));          // a root field
 options.filter.plugins.push(Arc::new(DifferentFrom));      // a filter operator
+options.filter.plugins.push(Arc::new(regex_filter()));     // a SQL-template filter operator
+options.order_by.push(Arc::new(custom_sorts()));           // custom orderBy values
+options.apply(Arc::new(ImageUploads(Arc::new(ImageStore {  // a custom upload store
+    dir: "/var/uploads/images".into(),
+    max_bytes: 5 * 1024 * 1024,
+}))));
+let model_plugins: Vec<Arc<dyn ModelPlugin>> = vec![Arc::new(ListInflection)];
 let model = build_with_plugins(&intro, &V5Inflector, IndexPolicy::Strict, &model_plugins)?;
 let schema = build_schema(Arc::new(model), &options)?;
 ```
+
+A custom upload store implements `UploadStore`: `store` receives the file's name, client content type and
+bytes, and returns the key the `@upload` column keeps, or an error message for the client. A schema plugin
+installs it in `configure` by setting `SchemaOptions::upload_store`, as `ImageUploads` does. See
+[file uploads](uploads.md).
+
+A custom naming scheme is a `ModelPlugin` that overrides the hooks in the table above, such as
+`all_rows_field_name` and `relation_field_name`; each hook receives the inflector's choice as `default`. To
+rename everything, implement `rustgraphile_model::Inflector` instead and pass it to `build_with_plugins` in
+place of `V5Inflector`.
 
 Plugin names are not registered with the CLI. Library users build the schema themselves, as above.

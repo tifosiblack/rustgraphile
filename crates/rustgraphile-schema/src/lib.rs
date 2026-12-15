@@ -26,6 +26,7 @@ pub use batch::QueryBatch;
 pub use rate_limits::{ClientInfo, Limit, RateLimitsOptions, ensure_table};
 pub use uploads::{StoreFuture, UploadStore, UploadedFile};
 
+pub use order::{CustomOrderBy, OrderByPlugin, OrderValue};
 pub use sdl::types_from_sdl;
 pub use subscriptions::RowChange;
 
@@ -144,6 +145,9 @@ pub struct SchemaOptions {
     /// How many relations `order-by-related` follows from the sorted table. 0 or 1 sorts by
     /// direct relations only.
     pub order_by_related_depth: usize,
+    /// Plugins adding `orderBy` values, such as [`CustomOrderBy`], applied in order after the
+    /// generated values.
+    pub order_by: Vec<Arc<dyn OrderByPlugin>>,
     /// Caps `first` on root connections and sets their default page size, from the
     /// `@maxRecordsPerPage` and `@defaultRecordsPerPage` tags.
     pub reasonable_limits: bool,
@@ -209,7 +213,8 @@ pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema
                         depth: options.order_by_related_depth.max(1),
                     },
                 ))
-                .with_aggregates(options.aggregates),
+                .with_aggregates(options.aggregates)
+                .with_order_plugins(options.order_by.clone()),
         );
 
     for resource in model.resources.iter().filter(|r| r.behavior.select) {
@@ -436,6 +441,7 @@ pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema
         for input in filters.aggregate_inputs(&model, resource) {
             builder = builder.register(input);
         }
+        order::check_plugin_values(&model, resource, &filters).map_err(SchemaError)?;
         if let Some(en) = order::order_enum(&model, resource, &filters) {
             builder = builder.register(en);
         }
