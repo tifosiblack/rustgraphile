@@ -187,6 +187,7 @@ impl JwtConfig {
         let key = if is_hmac(alg) {
             let secret = self.secret.as_deref().ok_or(AuthError::NotConfigured)?;
             DecodingKey::from_secret(secret.as_bytes())
+                .map_err(|err| AuthError::Invalid(err.to_string()))?
         } else {
             let jwks = self.jwks.as_ref().ok_or(AuthError::NotConfigured)?;
             jwks.key(head.kid.as_deref()).await?
@@ -222,7 +223,7 @@ mod tests {
         encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).expect("key"),
         )
         .expect("encode")
     }

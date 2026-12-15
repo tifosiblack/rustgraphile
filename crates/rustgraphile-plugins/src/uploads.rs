@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use object_store::path::Path;
-use object_store::{ObjectStore, PutPayload, parse_url_opts};
+use object_store::{ObjectStore, ObjectStoreExt, PutPayload, parse_url_opts};
 use rustgraphile_schema::{Plugin, SchemaOptions, StoreFuture, UploadStore, UploadedFile};
 use url::Url;
 
@@ -37,9 +37,10 @@ impl ObjectStoreUploads {
 impl UploadStore for ObjectStoreUploads {
     fn store(&self, file: UploadedFile) -> StoreFuture<'_> {
         Box::pin(async move {
-            let key = self
-                .prefix
-                .child(format!("{}-{}", unique_id(), safe_name(&file.filename)));
+            let key =
+                self.prefix
+                    .clone()
+                    .join(format!("{}-{}", unique_id(), safe_name(&file.filename)));
             self.store
                 .put(&key, PutPayload::from(file.bytes))
                 .await
