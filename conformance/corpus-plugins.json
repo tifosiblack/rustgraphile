@@ -1,0 +1,118 @@
+[
+  {
+    "name": "simplify-root-and-relations",
+    "query": "{ users(orderBy: [ROW_ID_ASC]) { nodes { rowId username displayName profile { bio } authoredPosts(orderBy: [ROW_ID_ASC]) { totalCount nodes { headline author { username } } } } } }"
+  },
+  {
+    "name": "simplify-by-key-and-node",
+    "query": "{ user(rowId: 1) { username } postById(id: \"WyJQb3N0IiwxXQ==\") { headline } }"
+  },
+  {
+    "name": "simplify-many-to-many",
+    "query": "{ tags(orderBy: [ROW_ID_ASC]) { nodes { name postsByPostTagTagIdAndPostId(orderBy: [ROW_ID_ASC]) { totalCount nodes { rowId } } } } }"
+  },
+  {
+    "name": "filter-backward-relation",
+    "query": "{ users(filter: { authoredPosts: { some: { rowId: { equalTo: 2 } } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "filter-forward-relation",
+    "query": "{ posts(filter: { author: { username: { startsWith: \"li\" } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "omit-archived-default",
+    "query": "{ articles { totalCount nodes { title } } }"
+  },
+  {
+    "name": "omit-archived-yes",
+    "query": "{ articles(includeArchived: YES, orderBy: [ROW_ID_ASC]) { nodes { title } } }"
+  },
+  {
+    "name": "omit-archived-exclusively",
+    "query": "{ articles(includeArchived: EXCLUSIVELY) { nodes { title } } }"
+  },
+  {
+    "name": "order-by-related-forward",
+    "query": "{ posts(orderBy: [USER_BY_AUTHOR_ID__USERNAME_DESC, ROW_ID_ASC]) { nodes { rowId } } }"
+  },
+  {
+    "name": "order-by-related-backward-count",
+    "query": "{ users(orderBy: [POSTS_BY_AUTHOR_ID__COUNT_DESC, ROW_ID_DESC]) { nodes { rowId } } }"
+  },
+  {
+    "name": "order-by-related-two-keys",
+    "query": "{ postTags(orderBy: [TAG_BY_TAG_ID__NAME_DESC, POST_BY_POST_ID__ROW_ID_DESC]) { nodes { postId tagId } } }"
+  },
+  {
+    "name": "aggregates-all-functions",
+    "query": "{ posts { aggregates { keys sum { rowId authorId } distinctCount { authorId headline status } min { rowId } max { authorId } average { rowId } stddevSample { rowId } stddevPopulation { rowId } varianceSample { authorId } variancePopulation { authorId } } } }"
+  },
+  {
+    "name": "aggregates-computed-column",
+    "query": "{ users { aggregates { sum { userPostCount } average { userPostCount } max { userPostCount } } } }"
+  },
+  {
+    "name": "aggregates-filtered",
+    "query": "{ posts(filter: { authorId: { equalTo: 1 } }) { totalCount aggregates { sum { rowId } } } }"
+  },
+  {
+    "name": "aggregates-nested",
+    "query": "{ users(orderBy: [ROW_ID_ASC]) { nodes { authoredPosts { aggregates { distinctCount { rowId } } } } } }"
+  },
+  {
+    "name": "grouped-aggregates",
+    "query": "{ posts { groupedAggregates(groupBy: [AUTHOR_ID]) { keys sum { rowId } distinctCount { rowId status } average { rowId } } } }"
+  },
+  {
+    "name": "grouped-aggregates-having",
+    "query": "{ posts { groupedAggregates(groupBy: [AUTHOR_ID], having: { sum: { rowId: { greaterThan: 3 } } }) { keys } } }"
+  },
+  {
+    "name": "grouped-aggregates-having-or",
+    "query": "{ posts { groupedAggregates(groupBy: [AUTHOR_ID], having: { OR: [{ average: { rowId: { lessThan: 2 } } }, { max: { rowId: { equalTo: 4 } } }] }) { keys } } }"
+  },
+  {
+    "name": "grouped-aggregates-nested",
+    "query": "{ users(orderBy: [ROW_ID_ASC]) { nodes { authoredPosts { groupedAggregates(groupBy: [AUTHOR_ID]) { keys sum { rowId } } } } } }"
+  },
+  {
+    "name": "order-by-aggregate-count",
+    "query": "{ users(orderBy: [AUTHORED_POSTS_COUNT_DESC, ROW_ID_ASC]) { nodes { rowId } } }"
+  },
+  {
+    "name": "order-by-aggregate-sum",
+    "query": "{ users(orderBy: [AUTHORED_POSTS_SUM_ROW_ID_DESC, ROW_ID_ASC]) { nodes { rowId } } }"
+  },
+  {
+    "name": "filter-aggregates-sum",
+    "query": "{ users(filter: { authoredPosts: { aggregates: { sum: { rowId: { greaterThan: \"3\" } } } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "filter-aggregates-inner-filter",
+    "query": "{ users(filter: { authoredPosts: { aggregates: { filter: { authorId: { equalTo: 1 } }, distinctCount: { rowId: { equalTo: \"2\" } } } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "filter-aggregates-no-rows",
+    "query": "{ users(filter: { authoredPosts: { aggregates: { filter: { rowId: { greaterThan: 10 } }, sum: { rowId: { equalTo: \"0\" } }, min: { rowId: { isNull: true } } } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "filter-aggregates-negated",
+    "query": "{ users(filter: { not: { authoredPosts: { aggregates: { min: { rowId: { equalTo: 1 } } } } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "filter-aggregates-bigfloat",
+    "query": "{ tags(filter: { postTags: { aggregates: { average: { postId: { greaterThan: \"1.5\" } }, max: { postId: { lessThan: 4 } } } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "filter-aggregates-empty",
+    "query": "{ users(filter: { authoredPosts: { aggregates: { sum: { rowId: {} }, filter: null } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "many-to-many-aggregates",
+    "query": "{ tags(orderBy: [ROW_ID_ASC]) { nodes { postsByPostTagTagIdAndPostId { totalCount aggregates { sum { rowId authorId } average { rowId } } } } } }"
+  },
+  {
+    "name": "many-to-many-grouped-aggregates",
+    "query": "{ tags(orderBy: [ROW_ID_ASC]) { nodes { postsByPostTagTagIdAndPostId(filter: { rowId: { greaterThan: 1 } }) { groupedAggregates(groupBy: [AUTHOR_ID], having: { sum: { rowId: { greaterThan: 2 } } }) { keys distinctCount { rowId } } } } } }"
+  }
+]

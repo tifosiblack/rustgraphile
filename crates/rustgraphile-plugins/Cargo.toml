@@ -1,0 +1,19 @@
+[package]
+name = "rustgraphile-plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Built-in plugins for rustgraphile, packaged apart from the core crates"
+
+[lints]
+workspace = true
+
+[dependencies]
+rustgraphile-model = { path = "../rustgraphile-model" }
+rustgraphile-schema = { path = "../rustgraphile-schema" }
+object_store = { version = "0.12", features = ["aws", "azure"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

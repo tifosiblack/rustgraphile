@@ -1,0 +1,100 @@
+[
+  {
+    "name": "users-first-50",
+    "query": "{ allUsers(first: 50, orderBy: [ROW_ID_ASC]) { nodes { rowId username } } }"
+  },
+  {
+    "name": "users-deep-offset-100k",
+    "query": "{ allUsers(first: 50, offset: 100000, orderBy: [ROW_ID_ASC]) { nodes { rowId username } } }"
+  },
+  {
+    "name": "users-total-count-200k",
+    "query": "{ allUsers(first: 1) { totalCount nodes { rowId } } }"
+  },
+  {
+    "name": "users-order-by-username",
+    "query": "{ allUsers(first: 50, orderBy: [USERNAME_ASC]) { nodes { rowId username } } }"
+  },
+  {
+    "name": "posts-latest-with-author",
+    "query": "{ allPosts(first: 20, orderBy: [ROW_ID_DESC]) { nodes { rowId headline userByAuthorId { username } } } }"
+  },
+  {
+    "name": "posts-total-count-1m",
+    "query": "{ allPosts(first: 1) { totalCount nodes { rowId } } }"
+  },
+  {
+    "name": "users-with-recent-posts-nested",
+    "query": "{ allUsers(first: 20, orderBy: [ROW_ID_ASC]) { nodes { rowId postsByAuthorId(first: 5, orderBy: [ROW_ID_DESC]) { totalCount nodes { rowId headline } } } } }"
+  },
+  {
+    "name": "users-computed-recent-posts",
+    "query": "{ allUsers(first: 10, orderBy: [ROW_ID_ASC]) { nodes { rowId recentPosts(first: 3) { nodes { headline } } } } }"
+  },
+  {
+    "name": "user-by-row-id",
+    "query": "{ userByRowId(rowId: 123456) { username } }"
+  },
+  {
+    "name": "profile-by-user-id",
+    "query": "{ profileByUserId(userId: 100000) { bio } }"
+  },
+  {
+    "name": "node-lookup-user",
+    "query": "{ node(id: \"WyJVc2VyIiwxMjM0NV0=\") { id } }"
+  },
+  {
+    "name": "tag-by-name",
+    "query": "{ tagByName(name: \"tag500\") { name } }"
+  },
+  {
+    "name": "tags-order-by-name",
+    "query": "{ allTags(first: 100, orderBy: [NAME_ASC]) { totalCount nodes { name } } }"
+  },
+  {
+    "name": "posts-has-next-page",
+    "query": "{ allPosts(first: 10, orderBy: [ROW_ID_ASC]) { pageInfo { hasNextPage } nodes { rowId } } }"
+  },
+  {
+    "name": "posts-count-and-has-next",
+    "query": "{ allPosts(first: 10, orderBy: [ROW_ID_ASC]) { totalCount pageInfo { hasNextPage hasPreviousPage } nodes { rowId } } }"
+  },
+  {
+    "name": "posts-page-1000",
+    "query": "{ allPosts(first: 1000, orderBy: [ROW_ID_ASC]) { nodes { rowId headline authorId } } }"
+  },
+  {
+    "name": "users-nested-100x5",
+    "query": "{ allUsers(first: 100, orderBy: [ROW_ID_ASC]) { nodes { rowId postsByAuthorId(first: 5, orderBy: [ROW_ID_ASC]) { nodes { rowId } } } } }"
+  },
+  {
+    "name": "users-nested-3-levels",
+    "query": "{ allUsers(first: 50, orderBy: [ROW_ID_ASC]) { nodes { rowId username postsByAuthorId(first: 10, orderBy: [ROW_ID_ASC]) { pageInfo { hasNextPage } edges { node { rowId headline userByAuthorId { username } } } } } } }"
+  },
+  {
+    "name": "posts-tags-many-to-many",
+    "query": "{ allPosts(first: 100, orderBy: [ROW_ID_ASC]) { nodes { rowId tagsByPostTagPostIdAndTagId(orderBy: [ROW_ID_ASC]) { totalCount nodes { name } } } } }"
+  },
+  {
+    "name": "users-filter-related-posts",
+    "query": "{ allUsers(first: 20, orderBy: [ROW_ID_ASC], filter: { postsByAuthorId: { some: { rowId: { lessThan: 1000 } } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "posts-last-10",
+    "query": "{ allPosts(last: 10, orderBy: [ROW_ID_ASC]) { pageInfo { hasPreviousPage } nodes { rowId } } }"
+  },
+  {
+    "name": "posts-last-10-cursors",
+    "query": "{ allPosts(last: 10, orderBy: [ROW_ID_ASC]) { edges { cursor node { rowId } } pageInfo { hasPreviousPage hasNextPage } } }",
+    "knownDeviation": "cursors are opaque; PostGraphile's cursors are not reproduced (see docs/deviations.md)"
+  },
+  {
+    "name": "users-nested-last-3",
+    "query": "{ allUsers(first: 50, orderBy: [ROW_ID_ASC]) { nodes { rowId postsByAuthorId(last: 3, orderBy: [ROW_ID_ASC]) { pageInfo { hasPreviousPage } nodes { rowId } } } } }"
+  },
+  {
+    "name": "users-nested-last-3-cursors",
+    "query": "{ allUsers(first: 50, orderBy: [ROW_ID_ASC]) { nodes { rowId postsByAuthorId(last: 3, orderBy: [ROW_ID_ASC]) { totalCount pageInfo { hasPreviousPage endCursor } nodes { rowId } } } } }",
+    "knownDeviation": "cursors are opaque; PostGraphile's cursors are not reproduced (see docs/deviations.md)"
+  }
+]

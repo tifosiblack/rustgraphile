@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GraphQL Explorer</title>
+</head>
+<body>
+<header class="flex items-center gap-2.5 border-b border-line px-3 py-1.5">
+  <span class="font-semibold">GraphQL Explorer</span>
+  <span class="menu-anchor">
+    <button id="run" title="Ctrl+Enter" class="cursor-pointer rounded border border-line bg-surface-soft px-2.5 py-1 text-fg hover:bg-hover">Run ▶</button>
+    <div id="operations" role="menu" hidden></div>
+  </span>
+  <button id="prettify" class="cursor-pointer rounded border border-line bg-surface-soft px-2.5 py-1 text-fg hover:bg-hover">Prettify</button>
+  <button id="login" hidden class="cursor-pointer rounded border border-line bg-surface-soft px-2.5 py-1 text-fg hover:bg-hover">Log in</button>
+  <button id="logout" hidden class="cursor-pointer rounded border border-line bg-surface-soft px-2.5 py-1 text-fg hover:bg-hover">Log out</button>
+  <span id="login-status" class="text-sm opacity-70"></span>
+  <button id="theme" type="button" aria-pressed="false" hidden class="ml-auto cursor-pointer rounded border border-line bg-surface-soft px-2.5 py-1 text-fg hover:bg-hover">Dark mode</button>
+  <span id="status" class="text-sm text-danger"></span>
+</header>
+<main>
+  <aside id="explorer">
+    <div class="tabs flex gap-0.5 border-b border-line-soft">
+      <button data-tab="explorer" class="on cursor-pointer px-2.5 py-1.5 text-fg">Explorer</button>
+      <button data-tab="docs" class="cursor-pointer px-2.5 py-1.5 text-fg">Docs</button>
+    </div>
+    <div id="panel-explorer" class="panel on">
+      <input id="filter" placeholder="Search fields" aria-label="Search fields">
+      <div id="fields"></div>
+    </div>
+    <div id="panel-docs" class="panel">
+      <input id="docs-filter" placeholder="Search types and fields" aria-label="Search types and fields">
+      <div id="docs"></div>
+    </div>
+  </aside>
+  <div id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0" title="Drag to resize"></div>
+  <section id="center">
+    <div id="editor">
+      <pre id="highlight" aria-hidden="true"></pre>
+      <textarea id="query" spellcheck="false" aria-label="GraphQL query">{ allUsers(first: 5) { nodes { username } } }</textarea>
+      <div id="mirror" aria-hidden="true"></div>
+      <div id="suggest" role="listbox"></div>
+      <div id="hover" hidden></div>
+    </div>
+    <div id="bottom">
+      <div class="tabs flex gap-0.5 border-b border-line-soft">
+        <button data-tab="variables" class="on cursor-pointer px-2.5 py-1.5 text-fg">Variables</button>
+        <button data-tab="headers" class="cursor-pointer px-2.5 py-1.5 text-fg">Headers</button>
+        <button data-tab="history" class="cursor-pointer px-2.5 py-1.5 text-fg">History</button>
+      </div>
+      <div id="panel-variables" class="panel on">
+        <div id="uploads"></div>
+        <textarea id="variables" class="plain" spellcheck="false" aria-label="Variables (JSON object)">{}</textarea>
+      </div>
+      <div id="panel-headers" class="panel">
+        <textarea id="headers" class="plain" spellcheck="false" aria-label="Headers (JSON object)">{}</textarea>
+      </div>
+      <div id="panel-history" class="panel">
+        <div id="history"></div>
+      </div>
+    </div>
+  </section>
+  <section id="results-pane">
+    <pre id="results"></pre>
+  </section>
+</main>
+</body>
+</html>

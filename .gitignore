@@ -1,0 +1,27 @@
+# Build output
+/target
+
+# Local Postgres (docker compose up -d)
+.env
+
+# Dependencies of the GraphiQL page, the website and the conformance harness
+node_modules/
+
+# Generated documentation site (npm run build in website/)
+/website/dist/
+
+# Schema dumps written by hand while comparing against PostGraphile
+/*.graphql
+
+# Internal migration plan, kept out of the repository
+/PLAN.md
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+*.swp
+
+# Logs and coverage
+*.log
+coverage/

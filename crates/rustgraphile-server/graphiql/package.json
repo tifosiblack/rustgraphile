@@ -1,0 +1,20 @@
+{
+  "name": "rustgraphile-graphiql",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Query runner served by rustgraphile at /. Built with rsbuild into one inlined HTML file.",
+  "type": "module",
+  "scripts": {
+    "build": "rsbuild build",
+    "dev": "rsbuild dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@rsbuild/core": "^2.3.10",
+    "@rsbuild/plugin-tailwindcss": "^2.0.5",
+    "@types/node": "^26.6.12",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2"
+  }
+}

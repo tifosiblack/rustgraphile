@@ -1,0 +1,135 @@
+[
+  {
+    "name": "users-ordered-by-row-id",
+    "query": "{ allUsers(first: 10, orderBy: [ROW_ID_ASC]) { totalCount nodes { rowId username } } }"
+  },
+  {
+    "name": "users-with-profile-and-posts",
+    "query": "{ allUsers(first: 5, orderBy: [ROW_ID_ASC]) { nodes { rowId username profileByUserId { bio } postsByAuthorId(first: 3, orderBy: [ROW_ID_ASC]) { totalCount nodes { rowId headline } } } } }"
+  },
+  {
+    "name": "post-author-and-tags",
+    "query": "{ allPosts(first: 5, orderBy: [ROW_ID_ASC]) { nodes { rowId headline userByAuthorId { username } } } }"
+  },
+  {
+    "name": "tag-by-name",
+    "query": "{ tagByName(name: \"graphql\") { name } }"
+  },
+  {
+    "name": "tag-by-row-id-missing",
+    "query": "{ tagByRowId(rowId: 999999) { name } }"
+  },
+  {
+    "name": "post-by-row-id-with-author",
+    "query": "{ postByRowId(rowId: 1) { rowId headline userByAuthorId { rowId username } } }"
+  },
+  {
+    "name": "schedules-ranges",
+    "query": "{ allSchedules(first: 10, orderBy: [ROW_ID_ASC]) { nodes { rowId slot { start { value inclusive } end { value inclusive } } } } }"
+  },
+  {
+    "name": "computed-user-recent-posts",
+    "query": "{ allUsers(first: 3, orderBy: [ROW_ID_ASC]) { nodes { rowId recentPosts(first: 2) { nodes { headline } } } } }"
+  },
+  {
+    "name": "polymorphic-single-table-items",
+    "query": "{ allPolymorphicItems(first: 10, orderBy: [ROW_ID_ASC]) { nodes { __typename rowId } } }"
+  },
+  {
+    "name": "union-composite-organizations",
+    "query": "{ allUnionOrganizations(first: 10, orderBy: [ORGANIZATION_ID_ASC]) { nodes { __typename organizationId } } }"
+  },
+  {
+    "name": "relational-items-with-topic",
+    "query": "{ allRelationalItems(first: 10, orderBy: [ROW_ID_ASC]) { nodes { __typename rowId } } }"
+  },
+  {
+    "name": "pagination-cursor-page-two",
+    "query": "{ allPosts(first: 2, after: \"offset:1\", orderBy: [ROW_ID_ASC]) { pageInfo { hasNextPage endCursor } nodes { rowId } } }",
+    "knownDeviation": "cursors are opaque; PostGraphile's cursors are not reproduced (see docs/deviations.md)"
+  },
+  {
+    "name": "nested-connection-offset-and-order",
+    "query": "{ allUsers(first: 3, orderBy: [ROW_ID_ASC]) { nodes { rowId postsByAuthorId(first: 1, offset: 1, orderBy: [ROW_ID_DESC]) { totalCount nodes { rowId } } } } }"
+  },
+  {
+    "name": "root-offset",
+    "query": "{ allPosts(first: 2, offset: 1, orderBy: [ROW_ID_ASC]) { nodes { rowId } } }"
+  },
+  {
+    "name": "computed-connection-first",
+    "query": "{ allUsers(first: 2, orderBy: [ROW_ID_ASC]) { nodes { rowId recentPosts(first: 1) { totalCount nodes { headline } } } } }"
+  },
+  {
+    "name": "connection-total-count-without-nodes",
+    "query": "{ allProfiles { totalCount } }"
+  },
+  {
+    "name": "node-interface-lookup",
+    "query": "{ allUsers(first: 1, orderBy: [ROW_ID_ASC]) { nodes { id } } }"
+  },
+  {
+    "name": "two-root-connections",
+    "query": "{ allUsers(first: 10, orderBy: [ROW_ID_ASC]) { totalCount nodes { rowId username } } allPosts(first: 10, orderBy: [ROW_ID_ASC]) { totalCount nodes { rowId headline } } }"
+  },
+  {
+    "name": "three-root-connections",
+    "query": "{ allUsers(first: 5, orderBy: [ROW_ID_ASC]) { totalCount } allPosts(first: 5, orderBy: [ROW_ID_ASC]) { totalCount } allTags(first: 5, orderBy: [ROW_ID_ASC]) { totalCount } }"
+  },
+  {
+    "name": "user-condition-by-username",
+    "query": "{ allUsers(condition: { username: \"ada\" }) { nodes { rowId username } } }"
+  },
+  {
+    "name": "post-condition-by-author-id",
+    "query": "{ allPosts(condition: { authorId: 1 }, orderBy: [ROW_ID_ASC]) { totalCount nodes { rowId } } }"
+  },
+  {
+    "name": "users-primary-key-desc",
+    "query": "{ allUsers(first: 2, orderBy: [PRIMARY_KEY_DESC]) { nodes { rowId } } }"
+  },
+  {
+    "name": "users-natural-order",
+    "query": "{ allUsers(orderBy: [NATURAL]) { totalCount } }"
+  },
+  {
+    "name": "published-posts-by-title",
+    "query": "{ allPublishedPosts(orderBy: [TITLE_ASC]) { nodes { rowId title } } }"
+  },
+  {
+    "name": "catalog-item-range-output",
+    "query": "{ allCatalogItems(first: 1) { nodes { rowId span { empty start { value inclusive } end { value inclusive } } } } }"
+  },
+  {
+    "name": "filter-to-many-some-and-exist",
+    "query": "{ allUsers(orderBy: [ROW_ID_ASC], filter: { postsByAuthorIdExist: true, postsByAuthorId: { some: { rowId: { greaterThan: 2 } } } }) { nodes { username } } }"
+  },
+  {
+    "name": "filter-to-many-every-none",
+    "query": "{ every: allUsers(orderBy: [ROW_ID_ASC], filter: { postsByAuthorId: { every: { authorId: { equalTo: 1 } } } }) { nodes { username } } none: allUsers(orderBy: [ROW_ID_ASC], filter: { postsByAuthorId: { none: { rowId: { in: [1, 3] } } } }) { nodes { username } } }"
+  },
+  {
+    "name": "filter-backward-single-and-exists",
+    "query": "{ allUsers(orderBy: [ROW_ID_ASC], filter: { or: [{ profileByUserIdExists: false }, { profileByUserId: { userId: { lessThan: 2 } } }] }) { nodes { username } } }"
+  },
+  {
+    "name": "filter-forward-relation",
+    "query": "{ allPosts(orderBy: [ROW_ID_ASC], filter: { userByAuthorId: { username: { startsWith: \"l\" } } }) { nodes { rowId } } }"
+  },
+  {
+    "name": "filter-computed-column",
+    "query": "{ allUsers(orderBy: [ROW_ID_ASC], filter: { userPostCount: { greaterThanOrEqualTo: \"2\" } }) { nodes { username userPostCount } } }"
+  },
+  {
+    "name": "filter-set-returning-functions",
+    "query": "{ searchPosts(term: \"\", filter: { authorId: { equalTo: 1 } }) { nodes { rowId } } userByUsername(username: \"ada\") { recentPosts(filter: { rowId: { greaterThan: 1 } }) { nodes { rowId } } } }"
+  },
+  {
+    "name": "many-to-many-tags",
+    "query": "{ allPosts(orderBy: [ROW_ID_ASC]) { nodes { rowId tagsByPostTagPostIdAndTagId(orderBy: [PRIMARY_KEY_DESC]) { totalCount edges { node { name } } nodes { rowId } } } } }"
+  },
+  {
+    "name": "many-to-many-posts-filtered",
+    "query": "{ allTags(orderBy: [ROW_ID_ASC]) { nodes { name postsByPostTagTagIdAndPostId(first: 1, filter: { authorId: { notEqualTo: 2 } }) { totalCount pageInfo { hasNextPage } nodes { rowId } } } } }"
+  }
+]

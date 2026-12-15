@@ -1,0 +1,18 @@
+[package]
+name = "custom-plugin"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "An example plugin crate written against rustgraphile's public API only"
+
+[dependencies]
+rustgraphile-introspect = { path = "../../crates/rustgraphile-introspect" }
+rustgraphile-model = { path = "../../crates/rustgraphile-model" }
+rustgraphile-schema = { path = "../../crates/rustgraphile-schema" }
+async-graphql = "7.2"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

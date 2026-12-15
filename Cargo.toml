@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rustgraphile-introspect",
+    "crates/rustgraphile-model",
+    "crates/rustgraphile-sql",
+    "crates/rustgraphile-schema",
+    "crates/rustgraphile-server",
+    "crates/rustgraphile-plugins",
+    "crates/rustgraphile-cli",
+    "examples/custom-plugin",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.89"
+
+[workspace.dependencies]
+async-graphql = "7.2"
+# Each crate enables the tokio features it uses.
+tokio = "1"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+bytes = "1"
+base64 = "0.22"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

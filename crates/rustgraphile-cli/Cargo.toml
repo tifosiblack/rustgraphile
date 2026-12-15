@@ -1,0 +1,21 @@
+[package]
+name = "rustgraphile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+rustgraphile-introspect = { path = "../rustgraphile-introspect" }
+rustgraphile-model = { path = "../rustgraphile-model" }
+rustgraphile-schema = { version = "0.1.0", path = "../rustgraphile-schema" }
+rustgraphile-plugins = { path = "../rustgraphile-plugins" }
+async-graphql = "7.2"
+rustgraphile-server = { version = "0.1.0", path = "../rustgraphile-server" }
+tokio = { workspace = true, features = ["macros", "parking_lot", "rt-multi-thread", "sync"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true

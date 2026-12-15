@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: rustgraphile
+    ports:
+      - "55432:5432"
+    volumes:
+      - ./fixtures/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rustgraphile"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

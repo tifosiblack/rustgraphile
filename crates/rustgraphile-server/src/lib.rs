@@ -1,0 +1,487 @@
+//! HTTP server: GraphQL over POST, a GraphiQL page, and health checks.
+//!
+//! A GraphQL request runs in a transaction on a pooled connection, unless it is a read-only query
+//! with no role, claims or timeout to set. The JWT role and claims are applied with
+//! `set_config(..., true)`, so they are local to that transaction and RLS policies see them.
+
+mod auth;
+mod oidc;
+mod persisted;
+mod watch;
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use async_graphql::Variables;
+use async_graphql::dynamic::Schema;
+use async_graphql::parser::types::OperationType;
+use async_graphql_axum::{GraphQLRequest, GraphQLSubscription};
+use axum::body::{Body, to_bytes};
+use axum::extract::{ConnectInfo, FromRequest, Request as HttpRequest, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use deadpool_postgres::{Manager, Object, Pool};
+use rustgraphile_schema::{ClientInfo, Database, QueryBatch, UploadCount};
+use serde::Deserialize;
+use tokio::sync::broadcast;
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::BroadcastStream;
+
+pub use auth::{AuthError, Claims, JwksSource, JwtConfig, parse_algorithms};
+pub use oidc::{Discovered, OidcPublic, OidcSettings, discover};
+pub use persisted::{PersistedQueries, digest as query_digest};
+pub use watch::{
+    WATCH_SQL, listen_row_changes, row_trigger_drop_sql, row_trigger_sql, watch_schema,
+};
+
+/// The schema requests run against. The watcher swaps in rebuilt schemas.
+pub type SharedSchema = Arc<SchemaCell>;
+
+/// The current schema, replaceable while requests run. Each replacement is announced to the
+/// subscribers of [`SchemaCell::subscribe`].
+pub struct SchemaCell {
+    current: ArcSwap<Schema>,
+    reloads: broadcast::Sender<()>,
+}
+
+impl SchemaCell {
+    pub fn load_full(&self) -> Arc<Schema> {
+        self.current.load_full()
+    }
+
+    pub fn store(&self, schema: Arc<Schema>) {
+        self.current.store(schema);
+        // Sending fails only when nobody subscribes, which is fine.
+        let _ = self.reloads.send(());
+    }
+
+    /// Yields one item per replacement. A subscriber that falls behind still gets an item.
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.reloads.subscribe()
+    }
+}
+
+/// Wraps `schema` so the watcher can replace it while requests run.
+pub fn shared_schema(schema: Schema) -> SharedSchema {
+    Arc::new(SchemaCell {
+        current: ArcSwap::from_pointee(schema),
+        reloads: broadcast::channel(16).0,
+    })
+}
+
+/// The GraphiQL page, built by rsbuild into one self-contained HTML document
+/// (`graphiql/dist/index.html`). Rebuild it with `npm run build` in `graphiql/`.
+pub const GRAPHIQL_HTML: &str = include_str!("../graphiql/dist/index.html");
+
+#[derive(Clone)]
+pub struct AppState {
+    pub schema: SharedSchema,
+    pub pool: Pool,
+    /// How bearer tokens are verified: an HMAC secret, a JWKS, or both.
+    pub jwt: Arc<JwtConfig>,
+    /// When set, the GraphiQL page can log in through OpenID Connect with these endpoints.
+    pub oidc: Option<OidcPublic>,
+    pub default_role: Option<String>,
+    /// When set, a request's role (from its token or the default) must be in this list.
+    pub allowed_roles: Option<Vec<String>>,
+    pub statement_timeout_ms: Option<u64>,
+    /// Limits a whole request, planning and execution included. On expiry the running statement
+    /// is cancelled, the request's transaction rolled back, and the response is 504.
+    pub request_timeout_ms: Option<u64>,
+    pub graphiql: bool,
+    /// When set, only allow-listed queries run; requests must name one by digest.
+    pub persisted: Option<persisted::PersistedQueries>,
+    /// The largest uploaded file, in bytes. Request bodies are capped a little above it.
+    pub max_upload_bytes: usize,
+    /// Accept multipart requests, which carry uploaded files. Set when the schema has the `uploads`
+    /// plugin; otherwise a multipart body is refused.
+    pub uploads: bool,
+}
+
+impl AppState {
+    /// The largest request body the server reads: an upload plus room for the query and the
+    /// multipart framing.
+    fn body_limit(&self) -> usize {
+        self.max_upload_bytes + 64 * 1024
+    }
+}
+
+/// True for a multipart body, which carries uploaded files.
+fn is_multipart(headers: &HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("multipart/form-data"))
+}
+
+/// Builds a connection pool for `url`.
+pub fn create_pool(url: &str, max_size: usize) -> Result<Pool, Box<dyn std::error::Error>> {
+    let config: tokio_postgres::Config = url.parse()?;
+    let manager = Manager::new(config, rustgraphile_introspect::tls_connector());
+    Ok(Pool::builder(manager).max_size(max_size).build()?)
+}
+
+pub fn router(state: AppState) -> Router {
+    let graphiql = state.graphiql;
+    // The WebSocket route has no database in its context, so queries and mutations sent over it
+    // fail before any SQL runs. Only subscriptions produce data there.
+    let subscriptions = GraphQLSubscription::new(state.schema.load_full().as_ref().clone());
+    let mut app = Router::new()
+        .route("/graphql", post(graphql))
+        .route("/health", get(health))
+        .route_service("/graphql/ws", subscriptions);
+    if graphiql {
+        app = app
+            .route("/", get(graphiql_page))
+            .route("/auth-config", get(auth_config))
+            .route("/schema/events", get(schema_events));
+    }
+    app.with_state(Arc::new(state))
+}
+
+/// Serves until Ctrl-C, then finishes in-flight requests.
+pub async fn serve(state: AppState, addr: SocketAddr) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct GraphqlBody {
+    query: String,
+    variables: Option<serde_json::Value>,
+    #[serde(rename = "operationName")]
+    operation_name: Option<String>,
+    extensions: Option<serde_json::Value>,
+}
+
+struct PooledConnection(Object);
+
+impl Database for PooledConnection {
+    fn client(&self) -> &tokio_postgres::Client {
+        &self.0
+    }
+
+    /// Reuses statements prepared earlier on the same pooled connection.
+    fn prepare<'a>(
+        &'a self,
+        sql: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<tokio_postgres::Statement, tokio_postgres::Error>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(self.0.prepare_cached(sql))
+    }
+}
+
+async fn graphql(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    request: HttpRequest,
+) -> Response {
+    let ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip().to_string());
+    let claims = match state.jwt.authenticate(&headers).await {
+        Ok(claims) => claims,
+        Err(err) => return error(StatusCode::UNAUTHORIZED, &err.to_string()),
+    };
+    let role = match claims.get("role").and_then(|r| r.as_str()) {
+        Some(role) => Some(role.to_owned()),
+        None => state.default_role.clone(),
+    };
+    if let Some(allowed) = &state.allowed_roles {
+        // Without a role, the request would run as the database user, so it is refused too.
+        let permitted = role
+            .as_deref()
+            .is_some_and(|r| allowed.iter().any(|a| a == r));
+        if !permitted {
+            return error(StatusCode::FORBIDDEN, "this role is not allowed");
+        }
+    }
+    let (parts, body) = request.into_parts();
+    let bytes = match to_bytes(body, state.body_limit()).await {
+        Ok(bytes) => bytes,
+        Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "request body is too large"),
+    };
+    // A multipart request carries uploaded files next to the query (GraphQL multipart request
+    // spec). Persisted queries are sent as JSON, so a multipart body is refused when they are on.
+    let mut incoming = if is_multipart(&headers) {
+        if !state.uploads {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "file uploads are off; enable the `uploads` plugin to send multipart requests",
+            );
+        }
+        if state.persisted.is_some() {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "persisted queries are sent as JSON, not multipart",
+            );
+        }
+        let rebuilt = HttpRequest::from_parts(parts, Body::from(bytes));
+        match GraphQLRequest::<async_graphql_axum::rejection::GraphQLRejection>::from_request(
+            rebuilt,
+            &(),
+        )
+        .await
+        {
+            Ok(request) => request.into_inner(),
+            Err(rejection) => return rejection.into_response(),
+        }
+    } else {
+        let body: GraphqlBody = match serde_json::from_slice(&bytes) {
+            Ok(body) => body,
+            Err(err) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("invalid JSON body: {err}"),
+                );
+            }
+        };
+        let query = match &state.persisted {
+            None => body.query,
+            Some(store) => {
+                match persisted_hash(body.extensions.as_ref()).and_then(|h| store.get(h)) {
+                    Some(text) => text.to_owned(),
+                    None => {
+                        return error(
+                            StatusCode::BAD_REQUEST,
+                            "only allow-listed persisted queries can run",
+                        );
+                    }
+                }
+            }
+        };
+        let mut incoming = async_graphql::Request::new(query);
+        if let Some(variables) = body.variables {
+            incoming = incoming.variables(Variables::from_json(variables));
+        }
+        if let Some(operation) = body.operation_name {
+            incoming = incoming.operation_name(operation);
+        }
+        incoming
+    };
+    let connection = match state.pool.get().await {
+        Ok(connection) => Arc::new(PooledConnection(connection)),
+        Err(err) => {
+            tracing::error!("pool error: {err}");
+            return error(StatusCode::SERVICE_UNAVAILABLE, "database unavailable");
+        }
+    };
+
+    // A read-only request that sets no role, claims or timeout runs as plain statements, without
+    // the round trips of a transaction. Every other request runs in one transaction.
+    let transactional = !(is_read_only(&mut incoming)
+        && role.is_none()
+        && claims.is_empty()
+        && state.statement_timeout_ms.is_none());
+    if transactional
+        && let Err(err) = begin(
+            connection.client(),
+            role.as_deref(),
+            &claims,
+            state.statement_timeout_ms,
+        )
+        .await
+    {
+        tracing::error!("could not open request transaction: {err}");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+    }
+
+    let db: Arc<dyn Database> = connection.clone();
+    let uploads = incoming.uploads.len();
+    let user_id = claims.get("sub").and_then(|sub| match sub {
+        serde_json::Value::String(id) => Some(id.clone()),
+        serde_json::Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    });
+    let request = incoming
+        .data(db)
+        .data(UploadCount(uploads))
+        .data(ClientInfo::new(ip, user_id))
+        .data(QueryBatch::new());
+    let schema = state.schema.load_full();
+    let execution = schema.execute(request);
+    let response = match state.request_timeout_ms {
+        Some(ms) => {
+            match tokio::time::timeout(std::time::Duration::from_millis(ms), execution).await {
+                Ok(response) => response,
+                Err(_) => {
+                    let _ = connection
+                        .client()
+                        .cancel_token()
+                        .cancel_query(rustgraphile_introspect::tls_connector())
+                        .await;
+                    // A cancel can arrive after the statement has finished and hit the next request on this
+                    // connection, so the connection leaves the pool instead of being reused.
+                    if let Ok(pooled) = Arc::try_unwrap(connection) {
+                        drop(deadpool_postgres::Object::take(pooled.0));
+                    }
+                    return error(StatusCode::GATEWAY_TIMEOUT, "request timed out");
+                }
+            }
+        }
+        None => execution.await,
+    };
+
+    if transactional {
+        let end = connection
+            .client()
+            .batch_execute(if response.errors.is_empty() {
+                "COMMIT"
+            } else {
+                "ROLLBACK"
+            })
+            .await;
+        if let Err(err) = end {
+            tracing::error!("could not finish request transaction: {err}");
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    }
+    Json(response).into_response()
+}
+
+/// True when every operation in the request is a query, so the request writes nothing. A document
+/// that does not parse is not read-only; the transaction then wraps the parse error response. The
+/// parsed document stays in the request, so execution does not parse it again.
+fn is_read_only(request: &mut async_graphql::Request) -> bool {
+    match request.parsed_query() {
+        Ok(document) => document
+            .operations
+            .iter()
+            .all(|(_, operation)| operation.node.ty == OperationType::Query),
+        Err(_) => false,
+    }
+}
+
+/// Opens the request transaction and applies role, claims and timeout to it.
+async fn begin(
+    client: &tokio_postgres::Client,
+    role: Option<&str>,
+    claims: &Claims,
+    statement_timeout_ms: Option<u64>,
+) -> Result<(), tokio_postgres::Error> {
+    // Every setting is applied local to this transaction, in one round trip.
+    let mut settings: Vec<(String, String)> = Vec::new();
+    if let Some(role) = role {
+        settings.push(("role".to_owned(), role.to_owned()));
+    }
+    for (key, value) in claims {
+        // Only keys that form valid setting names are applied.
+        if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let text = match value {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        settings.push((format!("jwt.claims.{key}"), text));
+    }
+    if !claims.is_empty() {
+        // All the claims as one JSON object, for SQL that needs them together (the `me` function).
+        settings.push((
+            "jwt.claims".to_owned(),
+            serde_json::Value::Object(claims.clone()).to_string(),
+        ));
+    }
+    if let Some(ms) = statement_timeout_ms {
+        settings.push(("statement_timeout".to_owned(), format!("{ms}ms")));
+    }
+
+    // One batch sends BEGIN and the settings together. Values are quoted as SQL literals, which is
+    // safe with standard_conforming_strings (the default), where only `'` needs doubling.
+    let mut sql = String::from("BEGIN;");
+    if !settings.is_empty() {
+        let calls: Vec<String> = settings
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "set_config({}, {}, true)",
+                    quote_literal(name),
+                    quote_literal(value)
+                )
+            })
+            .collect();
+        sql.push_str(&format!(" SELECT {};", calls.join(", ")));
+    }
+    client.batch_execute(&sql).await
+}
+
+fn quote_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn graphiql_page() -> Html<&'static str> {
+    Html(GRAPHIQL_HTML)
+}
+
+/// Server-Sent Events: one `schema` event after each schema reload, so the page fetches the schema
+/// again. The stream stays open until the client disconnects.
+async fn schema_events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    // A lagged subscriber gets the same event: one refresh covers all the missed reloads.
+    let events = BroadcastStream::new(state.schema.subscribe())
+        .map(|_| Ok(Event::default().event("schema").data("reloaded")));
+    Sse::new(events).keep_alive(KeepAlive::default())
+}
+
+/// The login settings of the GraphiQL page. Absent unless `--oidc-issuer` is set.
+async fn auth_config(State(state): State<Arc<AppState>>) -> Response {
+    match &state.oidc {
+        Some(oidc) => Json(oidc.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn error(status: StatusCode, message: &str) -> Response {
+    let body = serde_json::json!({ "errors": [{ "message": message }] });
+    (status, Json(body)).into_response()
+}
+
+/// The digest a client names in `extensions.persistedQuery.sha256Hash`.
+fn persisted_hash(extensions: Option<&serde_json::Value>) -> Option<&str> {
+    extensions?
+        .get("persistedQuery")?
+        .get("sha256Hash")?
+        .as_str()
+}
+
+#[cfg(test)]
+mod tests {
+    fn is_read_only(query: &str) -> bool {
+        super::is_read_only(&mut async_graphql::Request::new(query))
+    }
+
+    #[test]
+    fn only_documents_of_queries_are_read_only() {
+        assert!(is_read_only("{ allUsers { totalCount } }"));
+        assert!(is_read_only("query A { a } query B { b }"));
+        assert!(!is_read_only(
+            "mutation { createUser(input: {}) { clientMutationId } }"
+        ));
+        assert!(!is_read_only("query { a } mutation { b }"));
+        assert!(!is_read_only("{ allUsers { "));
+    }
+}

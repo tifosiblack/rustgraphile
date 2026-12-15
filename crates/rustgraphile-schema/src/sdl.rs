@@ -1,0 +1,220 @@
+//! Declares GraphQL types in SDL for `Plugin::types`. Object fields read their value from the parent
+//! object, as the `Heartbeat` example does, so a field that takes arguments or needs a resolver must
+//! be written in Rust instead. Only type definitions are read; `Query` and `Subscription` fields are not.
+
+use async_graphql::dynamic::{
+    Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface, InterfaceField, Object,
+    ResolverContext, Scalar, Type, TypeRef, Union,
+};
+use async_graphql::parser::types::{
+    BaseType, FieldDefinition, InputValueDefinition, Type as SdlType, TypeDefinition, TypeKind,
+    TypeSystemDefinition,
+};
+
+/// Parses SDL and returns its type definitions as dynamic types, ready for `Plugin::types`.
+pub fn types_from_sdl(sdl: &str) -> Result<Vec<Type>, String> {
+    let document = async_graphql::parser::parse_schema(sdl).map_err(|err| err.to_string())?;
+    let mut types = Vec::new();
+    for definition in &document.definitions {
+        if let TypeSystemDefinition::Type(definition) = definition {
+            types.push(convert(&definition.node)?);
+        }
+    }
+    Ok(types)
+}
+
+fn convert(definition: &TypeDefinition) -> Result<Type, String> {
+    if definition.extend {
+        return Err(format!(
+            "`extend type {}` is not supported",
+            definition.name.node
+        ));
+    }
+    let name = definition.name.node.to_string();
+    let description = definition.description.as_ref().map(|d| d.node.clone());
+    Ok(match &definition.kind {
+        TypeKind::Scalar => {
+            let mut scalar = Scalar::new(name);
+            if let Some(d) = description {
+                scalar = scalar.description(d);
+            }
+            Type::Scalar(scalar)
+        }
+        TypeKind::Object(object) => {
+            let mut out = Object::new(name);
+            if let Some(d) = description {
+                out = out.description(d);
+            }
+            for interface in &object.implements {
+                out = out.implement(interface.node.to_string());
+            }
+            for field in &object.fields {
+                out = out.field(object_field(&field.node)?);
+            }
+            Type::Object(out)
+        }
+        TypeKind::Interface(interface) => {
+            let mut out = Interface::new(name);
+            if let Some(d) = description {
+                out = out.description(d);
+            }
+            for field in &interface.fields {
+                if !field.node.arguments.is_empty() {
+                    return Err(arguments_error(&field.node));
+                }
+                out = out.field(InterfaceField::new(
+                    field.node.name.node.to_string(),
+                    type_ref(&field.node.ty.node),
+                ));
+            }
+            Type::Interface(out)
+        }
+        TypeKind::Union(union) => {
+            let mut out = Union::new(name);
+            if let Some(d) = description {
+                out = out.description(d);
+            }
+            for member in &union.members {
+                out = out.possible_type(member.node.to_string());
+            }
+            Type::Union(out)
+        }
+        TypeKind::Enum(values) => {
+            let mut out = Enum::new(name);
+            if let Some(d) = description {
+                out = out.description(d);
+            }
+            for value in &values.values {
+                out = out.item(EnumItem::new(value.node.value.node.to_string()));
+            }
+            Type::Enum(out)
+        }
+        TypeKind::InputObject(input) => {
+            let mut out = InputObject::new(name);
+            if let Some(d) = description {
+                out = out.description(d);
+            }
+            for field in &input.fields {
+                out = out.field(input_field(&field.node));
+            }
+            Type::InputObject(out)
+        }
+    })
+}
+
+fn object_field(definition: &FieldDefinition) -> Result<Field, String> {
+    if !definition.arguments.is_empty() {
+        return Err(arguments_error(definition));
+    }
+    let name = definition.name.node.to_string();
+    let mut field = Field::new(
+        name.clone(),
+        type_ref(&definition.ty.node),
+        read_parent_field(name),
+    );
+    if let Some(d) = &definition.description {
+        field = field.description(d.node.clone());
+    }
+    Ok(field)
+}
+
+fn arguments_error(definition: &FieldDefinition) -> String {
+    format!(
+        "field `{}` takes arguments, so it needs a resolver written in Rust",
+        definition.name.node
+    )
+}
+
+fn input_field(definition: &InputValueDefinition) -> InputValue {
+    let mut field = InputValue::new(
+        definition.name.node.to_string(),
+        type_ref(&definition.ty.node),
+    );
+    if let Some(default) = &definition.default_value {
+        field = field.default_value(default.node.clone());
+    }
+    if let Some(d) = &definition.description {
+        field = field.description(d.node.clone());
+    }
+    field
+}
+
+fn type_ref(ty: &SdlType) -> TypeRef {
+    let base = match &ty.base {
+        BaseType::Named(name) => TypeRef::named(name.to_string()),
+        BaseType::List(inner) => TypeRef::List(Box::new(type_ref(inner))),
+    };
+    if ty.nullable {
+        base
+    } else {
+        TypeRef::NonNull(Box::new(base))
+    }
+}
+
+/// A resolver that reads `name` from the parent JSON object.
+fn read_parent_field(
+    name: String,
+) -> impl Fn(ResolverContext<'_>) -> FieldFuture<'_> + Send + Sync + 'static {
+    move |ctx| {
+        FieldFuture::Value(crate::types::read_parent(
+            &ctx,
+            &name,
+            crate::types::EnumShape::None,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, Schema, TypeRef};
+    use async_graphql::{Request, Value};
+    use serde_json::json;
+
+    use super::types_from_sdl;
+
+    const SDL: &str = r#"
+        enum PostStatus { DRAFT PUBLISHED }
+        "A post."
+        type Post { title: String! status: PostStatus tags: [String!] }
+        input PostFilter { status: PostStatus = DRAFT }
+    "#;
+
+    #[tokio::test]
+    async fn sdl_types_read_the_parent_object() {
+        let query = Object::new("Query").field(Field::new("post", TypeRef::named("Post"), |_| {
+            FieldFuture::new(async {
+                let post = Value::from_json(json!({
+                    "title": "Hello",
+                    "status": "PUBLISHED",
+                    "tags": ["a", "b"],
+                }))
+                .expect("json");
+                Ok(Some(FieldValue::value(post)))
+            })
+        }));
+        let mut builder = Schema::build("Query", None, None).register(query);
+        for ty in types_from_sdl(SDL).expect("valid SDL") {
+            builder = builder.register(ty);
+        }
+        let schema = builder.finish().expect("schema");
+
+        let sdl = schema.sdl();
+        assert!(sdl.contains("input PostFilter"));
+        assert!(sdl.contains("title: String!"));
+
+        let response = schema
+            .execute(Request::new("{ post { title status tags } }"))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            serde_json::to_value(&response.data).expect("json"),
+            json!({ "post": { "title": "Hello", "status": "PUBLISHED", "tags": ["a", "b"] } })
+        );
+    }
+
+    #[test]
+    fn fields_with_arguments_are_rejected() {
+        let error = types_from_sdl("type Post { search(term: String): String }").unwrap_err();
+        assert!(error.contains("takes arguments"), "{error}");
+    }
+}
