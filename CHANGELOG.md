@@ -5,6 +5,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+## 0.1.0
+
 ### Project
 - The minimum supported Rust version is 1.89. The workspace declared 1.85, which the dependency tree does not build on.
 - Releases: pushing a `vX.Y.Z` tag builds Linux and macOS binaries with checksums, publishes the container image to
