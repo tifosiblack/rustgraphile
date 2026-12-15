@@ -23,6 +23,7 @@ order. The default is `filter,many-to-many`.
 | `reasonable-limits` | switch | caps `first` on root connections (100 by default, `@maxRecordsPerPage`) and sets their default page size (10, `@defaultRecordsPerPage`). See [reasonable limits](#reasonable-limits). Off unless listed |
 | `rate-limits` | switch | rate limits root fields per client IP (60 a minute unauthenticated by default), and tables and columns through `@rateLimits` tags. See [rate limits](#rate-limits). Off unless listed |
 | `uploads` | switch | accepts files from multipart requests in writable `bytea` columns and declares the `Upload` scalar. See [file uploads](uploads.md). `--upload-url` turns it on. Off unless listed |
+| `postgis` | model | types `geometry` and `geography` columns by subtype and SRID, with GeoJSON input and output, as `@graphile/postgis` does. With `filter`, they also get the spatial filter operators. See [PostGIS](#postgis). Without it they are text |
 | `order-by-related` | switch | adds `orderBy` values that sort by a related row: `TABLE_BY_KEY__COUNT_ASC/DESC` for to-many relations, `TABLE_BY_KEY__COLUMN_ASC/DESC` for to-one relations, and `TABLE_BY_KEY__MIN_COLUMN` / `__MAX_COLUMN` with `--order-by-related-column-aggregates`. Off unless listed |
 
 ```sh
@@ -419,6 +420,57 @@ Root connections hide archived rows unless the caller passes `includeArchived`:
 
 Nested and computed connections show every row their parent reaches. This is a known difference
 from PostGraphile's plugin (see [deviations](deviations.md)).
+
+### `postgis`
+
+Follows `@graphile/postgis`, the PostGraphile v4 plugin, for the columns it types. A `geometry` or `geography` column
+takes its type from its type modifier:
+
+- `geometry(Point, 4326)` is `GeometryPoint`, and `geography(PointZ, 4326)` is `GeographyPointZ`. The name is the
+  PostGIS type and the GeoJSON subtype, with `Z` and `M` for the dimensions.
+- A column without a subtype, such as `geometry`, is typed by the `GeometryInterface`. Its value resolves to the object
+  type of its GeoJSON `type`.
+- Every type has `geojson` (the `GeoJSON` scalar) and `srid`. A point has `x` and `y`, and `z` with a Z dimension. A
+  `geography` point has `longitude`, `latitude` and `height` instead. A line string has `points`, a polygon has
+  `exterior` and `interiors`, multi types have `points`, `lineStrings` or `polygons`, and a collection has `geometries`.
+
+```graphql
+{ allPlaces { nodes { name location { srid x y } route { geojson ... on GeometryLineString { points { x y } } } } } }
+```
+
+Writes take GeoJSON, which is WGS 84, and a geometry is transformed into the SRID of its column:
+
+```graphql
+mutation { createPlace(input: { place: { name: "Cafe", location: { type: "Point", coordinates: [8.5, 47.5] } } }) {
+  place { location { srid } }
+} }
+```
+
+PostGIS functions are qualified with the schema the column's type is written with (`gis.ST_AsGeoJSON` for `gis.geometry`),
+so PostGIS can live in any schema. Spatial columns are not orderable, and PostGIS functions are not exposed as fields.
+The fixture in `fixtures/postgis.sql` has a worked example.
+
+#### Spatial filters
+
+With `filter`, a `geometry` column gets a `GeometryFilter` and a `geography` column a `GeographyFilter`. They follow
+`postgraphile-plugin-connection-filter-postgis`, and each takes a GeoJSON value that is read in the column's SRID:
+
+```graphql
+{ allPlaces(filter: { location: { intersects: { type: "Polygon", coordinates: [[[0, 0], [10, 0], [10, 50], [0, 50], [0, 0]]] } } }) {
+    nodes { name }
+} }
+```
+
+- `ST_*` relations: `intersects` and `coveredBy` (both types), `intersects3D`, `contains`, `containsProperly`, `covers`,
+  `crosses`, `disjoint`, `equals`, `orderingEquals`, `overlaps`, `touches` and `within` (geometry only).
+- Operators: `exactlyEquals` (`=`) and `bboxIntersects2D` (`&&`) on both types. On geometry only, `bboxIntersectsND`
+  (`&&&`), `bboxOverlapsOrLeftOf` (`&<`), `bboxOverlapsOrBelow` (`&<|`), `bboxOverlapsOrRightOf` (`&>`), `bboxOverlapsOrAbove`
+  (`|&>`), `bboxLeftOf` (`<<`), `bboxBelow` (`<<|`), `bboxRightOf` (`>>`), `bboxAbove` (`|>>`), `bboxContains` (`~`) and
+  `bboxEquals` (`~=`).
+- `isNull` as for any column.
+
+As with every filter, a column is filterable only when it is indexed under the default index policy, so give spatial
+columns a GiST index (`CREATE INDEX ... USING gist (location)`).
 
 ### Many-to-many
 

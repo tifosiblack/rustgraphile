@@ -387,10 +387,22 @@ pub(super) fn bulk_result(
     Ok(planner.finish(sql))
 }
 
-/// `$n::text::<type>` for a bound value.
+/// `$n::text::<type>` for a bound value, or the GeoJSON conversion for a spatial column.
 pub(super) fn value_sql(planner: &mut Planner<'_>, assignment: &Assignment) -> String {
     let placeholder = planner.param(assignment.value.clone());
-    format!("{placeholder}::text::{}", assignment.pg_type)
+    match spatial_value_sql(&assignment.pg_type, &placeholder) {
+        Some(sql) => sql,
+        None => format!("{placeholder}::text::{}", assignment.pg_type),
+    }
+}
+
+/// A GeoJSON value written to a spatial column, cast to the column's type.
+fn spatial_value_sql(pg_type: &str, placeholder: &str) -> Option<String> {
+    let spatial = parse_spatial_type(pg_type)?;
+    Some(format!(
+        "({})::{pg_type}",
+        geojson_value(&spatial, placeholder)
+    ))
 }
 
 /// `col = value AND ...`, qualified by `alias` when given.

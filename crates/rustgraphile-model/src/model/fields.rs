@@ -10,7 +10,14 @@ pub(super) fn build_field(
     warnings: &mut Vec<String>,
     plugins: &[Arc<dyn ModelPlugin>],
 ) -> ModelField {
-    let codec = codec_for(&intro.types, attr.type_oid);
+    let spatial = plugins.iter().any(|p| p.spatial_types());
+    let codec = match spatial
+        .then(|| parse_spatial_type(&attr.type_name))
+        .flatten()
+    {
+        Some(spatial) => Codec::Spatial(spatial),
+        None => codec_for(&intro.types, attr.type_oid),
+    };
     if let Some(pg) = unsupported_name(&codec).filter(|pg| !is_string_exposed(pg)) {
         warnings.push(format!(
             "{}.{}.{} uses unsupported type `{pg}`; exposed as String",

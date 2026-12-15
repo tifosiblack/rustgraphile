@@ -225,6 +225,24 @@ impl Planner<'_> {
                 let query = textual(self, &single(values)?);
                 format!("{col} @@ websearch_to_tsquery({query})")
             }
+            Op::Spatial { name, operator } => {
+                let spatial = parse_spatial_type(pg_type).ok_or_else(|| {
+                    PlanError::InvalidFilter(format!("`{column}` is not a spatial column"))
+                })?;
+                let value = geojson_value(&spatial, &self.param(single(values)?));
+                let prefix = schema_prefix(&spatial);
+                if operator {
+                    // Operators are qualified inside `OPERATOR(...)`, which needs a schema, so an
+                    // unqualified type keeps the bare operator.
+                    if prefix.is_empty() {
+                        format!("{col} {name} {value}")
+                    } else {
+                        format!("{col} OPERATOR({prefix}{name}) {value}")
+                    }
+                } else {
+                    format!("{prefix}{name}({col}, {value})")
+                }
+            }
             Op::Template(template) => {
                 let value = if template.contains("{value}") {
                     typed(self, &single(values)?)

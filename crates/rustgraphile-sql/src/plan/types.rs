@@ -128,6 +128,13 @@ pub enum Op {
     HasKey,
     HasAllKeys,
     HasAnyKeys,
+    /// A PostGIS relation on a spatial column, compared with a GeoJSON value. `name` is the function
+    /// (`ST_Intersects`) or, when `operator` is set, the operator (`&&`). The schema the column's type
+    /// is written with qualifies the name, so PostGIS need not be on the search path.
+    Spatial {
+        name: &'static str,
+        operator: bool,
+    },
     /// A SQL template written by a plugin, such as `{column} ~ {value}`. `{column}` is replaced by
     /// the compared column and `{value}` by the bound parameter, cast to the compared type; the
     /// value is never spliced into the SQL. Each placeholder may appear any number of times.

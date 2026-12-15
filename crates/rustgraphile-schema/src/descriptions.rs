@@ -32,6 +32,7 @@ pub(crate) const CURSOR_SCALAR: &str =
     "A location in a connection that can be used for resuming pagination.";
 pub(crate) const FILTER_ARG: &str =
     "A filter to be used in determining which values should be returned by the collection.";
+pub(crate) const GEOJSON_SCALAR: &str = "The `GeoJSON` scalar type represents GeoJSON values as specified by [RFC 7946](https://tools.ietf.org/html/rfc7946).";
 pub(crate) const TSVECTOR_SCALAR: &str = "A PostgreSQL full-text search document (`tsvector`). See https://www.postgresql.org/docs/current/datatype-textsearch.html";
 pub(crate) const PAGE_INFO_TYPE: &str = "Information about pagination in a connection.";
 pub(crate) const PAGE_INFO_HAS_NEXT: &str = "When paginating forwards, are there more items?";

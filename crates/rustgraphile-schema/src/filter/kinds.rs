@@ -1,7 +1,7 @@
 //! Operators for array, range, inet, tsvector, jsonb and hstore columns. Each plugin answers
 //! [`FilterPlugin::kind_operators`] for the kinds it owns.
 
-use rustgraphile_model::Scalar;
+use rustgraphile_model::{Scalar, SpatialKind};
 use rustgraphile_sql::Op;
 
 use super::FilterKind;
@@ -328,5 +328,102 @@ impl FilterPlugin for KeyValueHashPlugin {
             FilterKind::KeyValueHash => key_operators(ValueType::Json, Lowering::Hstore),
             _ => Vec::new(),
         }
+    }
+}
+
+/// A PostGIS function or operator on a spatial column, with the name it is exposed under.
+struct SpatialFilter {
+    exposed: &'static str,
+    sql: &'static str,
+    operator: bool,
+    /// Whether `geography` columns take it too. Other spatial operators are geometry only.
+    geography: bool,
+}
+
+const fn function(exposed: &'static str, sql: &'static str, geography: bool) -> SpatialFilter {
+    SpatialFilter {
+        exposed,
+        sql,
+        operator: false,
+        geography,
+    }
+}
+
+const fn operator(exposed: &'static str, sql: &'static str, geography: bool) -> SpatialFilter {
+    SpatialFilter {
+        exposed,
+        sql,
+        operator: true,
+        geography,
+    }
+}
+
+/// The names of `postgraphile-plugin-connection-filter-postgis`.
+const SPATIAL_FILTERS: &[SpatialFilter] = &[
+    function("intersects3D", "ST_3DIntersects", false),
+    function("contains", "ST_Contains", false),
+    function("containsProperly", "ST_ContainsProperly", false),
+    function("coveredBy", "ST_CoveredBy", true),
+    function("covers", "ST_Covers", true),
+    function("crosses", "ST_Crosses", false),
+    function("disjoint", "ST_Disjoint", false),
+    function("equals", "ST_Equals", false),
+    function("intersects", "ST_Intersects", true),
+    function("orderingEquals", "ST_OrderingEquals", false),
+    function("overlaps", "ST_Overlaps", false),
+    function("touches", "ST_Touches", false),
+    function("within", "ST_Within", false),
+    operator("exactlyEquals", "=", true),
+    operator("bboxIntersects2D", "&&", true),
+    operator("bboxIntersectsND", "&&&", false),
+    operator("bboxOverlapsOrLeftOf", "&<", false),
+    operator("bboxOverlapsOrBelow", "&<|", false),
+    operator("bboxOverlapsOrRightOf", "&>", false),
+    operator("bboxOverlapsOrAbove", "|&>", false),
+    operator("bboxLeftOf", "<<", false),
+    operator("bboxBelow", "<<|", false),
+    operator("bboxRightOf", ">>", false),
+    operator("bboxAbove", "|>>", false),
+    operator("bboxContains", "~", false),
+    operator("bboxEquals", "~=", false),
+];
+
+/// PostGIS relations on `geometry` and `geography` columns, as
+/// `postgraphile-plugin-connection-filter-postgis` adds them: `intersects`, `within` and the other
+/// `ST_*` functions, and the bounding-box operators. Each takes a GeoJSON value, which is read in the
+/// column's SRID. Only columns typed by the `postgis` model plugin have a spatial kind.
+#[derive(Debug)]
+pub struct SpatialPlugin;
+
+impl FilterPlugin for SpatialPlugin {
+    fn name(&self) -> &'static str {
+        "spatial"
+    }
+
+    fn operators(&self, _scalar: Scalar) -> Vec<Operator> {
+        Vec::new()
+    }
+
+    fn kind_operators(&self, kind: FilterKind) -> Vec<Operator> {
+        let FilterKind::Spatial(spatial) = kind else {
+            return Vec::new();
+        };
+        let mut ops = vec![IS_NULL];
+        ops.extend(
+            SPATIAL_FILTERS
+                .iter()
+                .filter(|filter| filter.geography || spatial == SpatialKind::Geometry)
+                .map(|filter| {
+                    op(
+                        filter.exposed,
+                        ValueType::Scalar,
+                        Lowering::Json(Op::Spatial {
+                            name: filter.sql,
+                            operator: filter.operator,
+                        }),
+                    )
+                }),
+        );
+        ops
     }
 }

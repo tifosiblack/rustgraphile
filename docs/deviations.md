@@ -14,8 +14,9 @@ counterpart:
 | `order-by-related` | `@graphile-contrib/pg-order-by-related` 2.0.0-rc.2 |
 | `omit-archived` | `@graphile-contrib/pg-omit-archived` 4.0.0-rc.1, with `pgArchivedColumnName: "archived_at"` |
 
-`fulltext-filter`, `fancy-mutations`, `reasonable-limits` and `rate-limits` have no v5 counterpart on npm
-(only v4 versions, or none), so they are not compared. `RG_PLUGINS` (comma-separated, default
+`fulltext-filter`, `fancy-mutations`, `reasonable-limits`, `rate-limits` and `postgis` have no v5 counterpart on npm
+(only v4 versions, or none), so they are not compared. `postgis` follows the v4 `@graphile/postgis` README and its
+`connection-filter-postgis` filters, but omits the computed `area`, `length` and `centroid` fields. `RG_PLUGINS` (comma-separated, default
 `filter,many-to-many`, Rustgraphile's default) selects them for `dump-postgraphile.mjs` and for the
 PostGraphile CLI through `conformance/graphile.config.mjs`.
 
@@ -183,4 +184,4 @@ Last run: 29 of 29 match.
 ## Not yet compared
 
 Error messages, mutation responses, plugin options other than the defaults, and the plugins without a v5
-counterpart (`fulltext-filter`, `fancy-mutations`, `reasonable-limits`, `rate-limits`).
+counterpart (`fulltext-filter`, `fancy-mutations`, `reasonable-limits`, `rate-limits`, `postgis`).

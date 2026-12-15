@@ -70,8 +70,43 @@ pub(super) fn column_expr(alias: &str, field: &ModelField) -> String {
         codec if text_output(codec) => format!("({column})::text"),
         Codec::Scalar(Scalar::Bytes) => format!("encode({column}, 'base64')"),
         Codec::Range { element, .. } => range_expr(&column, element),
+        Codec::Spatial(spatial) => spatial_expr(&column, spatial),
         _ => column,
     }
+}
+
+/// A spatial value as `{srid, zmflag, geojson}`: the SRID, PostGIS's dimension flag (0 XY, 1 XYM, 2 XYZ
+/// and 3 XYZM) and the GeoJSON. Functions take the type's schema prefix, as the type does.
+pub(super) fn spatial_expr(column: &str, spatial: &Spatial) -> String {
+    let schema = schema_prefix(spatial);
+    let geometry = format!("({column})::{schema}geometry");
+    format!(
+        "CASE WHEN {column} IS NULL THEN NULL ELSE json_build_object('srid', {schema}ST_SRID({geometry}), 'zmflag', {schema}ST_Zmflag({geometry}), 'geojson', {schema}ST_AsGeoJSON({geometry})::json) END"
+    )
+}
+
+/// The spatial value of GeoJSON bound as `placeholder`, for a column of `spatial`: a geometry is
+/// transformed to the column's SRID, as GeoJSON is WGS 84, and a geography takes SRID 4326 as GeoJSON
+/// gives it. No type modifier is applied, so the value may be a different shape from the column's.
+pub(super) fn geojson_value(spatial: &Spatial, placeholder: &str) -> String {
+    let schema = schema_prefix(spatial);
+    let geojson = format!("{schema}ST_GeomFromGeoJSON({placeholder}::text)");
+    match spatial.kind {
+        SpatialKind::Geometry if spatial.srid > 0 => {
+            format!("{schema}ST_Transform({geojson}, {})", spatial.srid)
+        }
+        SpatialKind::Geometry => geojson,
+        SpatialKind::Geography => format!("({geojson})::{schema}geography"),
+    }
+}
+
+/// `gis.` for a type written as `gis.geometry`, and nothing for one on the search path.
+pub(super) fn schema_prefix(spatial: &Spatial) -> String {
+    spatial
+        .schema
+        .as_deref()
+        .map(|schema| format!("{schema}."))
+        .unwrap_or_default()
 }
 
 /// A range as `{empty, start, end}`. Unbounded sides and the sides of an empty range are `null`, which

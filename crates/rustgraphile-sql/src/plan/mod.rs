@@ -3,7 +3,8 @@
 
 use rustgraphile_model::{
     ArchiveKind, Codec, Model, ModelField, ModelFunction, ModelResource, Polymorphic,
-    PolymorphicMode, Relation, RelationKind, Scalar, Through, UnionRef,
+    PolymorphicMode, Relation, RelationKind, Scalar, Spatial, SpatialKind, Through, UnionRef,
+    parse_spatial_type,
 };
 
 use crate::param::Param;

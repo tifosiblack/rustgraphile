@@ -14,3 +14,18 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+  postgis:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: rustgraphile
+    ports:
+      - "55433:5432"
+    volumes:
+      - ./fixtures/postgis.sql:/docker-entrypoint-initdb.d/99-postgis.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rustgraphile"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

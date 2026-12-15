@@ -6,6 +6,21 @@ use rustgraphile_model::{
     UniqueKey, camel_case, pluralize, singularize,
 };
 
+/// Types `geometry` and `geography` columns by their PostGIS subtype and SRID, with GeoJSON input and
+/// output, as `@graphile/postgis` does. Without it they are text.
+#[derive(Debug)]
+pub struct PostGis;
+
+impl ModelPlugin for PostGis {
+    fn name(&self) -> &'static str {
+        "postgis"
+    }
+
+    fn spatial_types(&self) -> bool {
+        true
+    }
+}
+
 /// Hides archived rows from root connections, as `@graphile-contrib/pg-omit-archived` does. A
 /// table is archived by `is_archived` or `is_deleted` (boolean) or `archived_at` or `deleted_at`
 /// (timestamp).

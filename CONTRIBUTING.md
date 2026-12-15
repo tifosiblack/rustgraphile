@@ -13,6 +13,15 @@ export DATABASE_URL=postgres://postgres:postgres@localhost:55432/rustgraphile
 cargo test --workspace
 ```
 
+The `postgis` tests need the PostGIS fixture on a second database. Start it and point `POSTGIS_DATABASE_URL` at it;
+without that variable they are skipped:
+
+```sh
+docker compose up -d postgis               # PostGIS 3.4 with fixtures/postgis.sql on port 55433
+export POSTGIS_DATABASE_URL=postgres://postgres:postgres@localhost:55433/rustgraphile
+cargo test -p rustgraphile-schema --test postgis
+```
+
 ## Before you open a pull request
 
 CI runs these checks, so run them locally first:

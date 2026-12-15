@@ -6,7 +6,9 @@ mod inflect;
 mod model;
 mod plugin;
 
-pub use codec::{Codec, Scalar, codec_for};
+pub use codec::{
+    Codec, Scalar, Spatial, SpatialKind, SpatialSubtype, codec_for, parse_spatial_type,
+};
 pub use inflect::{
     Inflector, V5Inflector, camel_case, constant_case, pascal_case, pluralize, singularize,
 };
