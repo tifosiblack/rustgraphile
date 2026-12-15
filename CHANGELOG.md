@@ -7,7 +7,9 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 - **Added:** the `postgis` plugin, as `@graphile/postgis` does for PostGraphile v4. `geometry` and `geography` columns
   are typed by subtype and SRID (`GeometryPoint`, `GeographyPointZ`, `GeometryInterface`), read with `geojson`, `srid`,
-  `x`/`y` and nested coordinates, and written as GeoJSON. See [PostGIS](docs/plugins.md#postgis).
+  `x`/`y` and nested coordinates, and written as GeoJSON. With `filter`, spatial columns also get the
+  `postgraphile-plugin-connection-filter-postgis` operators (`intersects`, `within`, `bboxIntersects2D`, ...). See
+  [PostGIS](docs/plugins.md#postgis).
 - **Added:** custom `orderBy` values through `OrderByPlugin` and `SchemaOptions::order_by`, with the `CustomOrderBy`
   helper and `OrderKey::asc`/`OrderKey::desc`. A taken or invalid value, or a key naming an unknown column, fails the
   schema build.

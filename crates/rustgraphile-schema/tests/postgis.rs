@@ -101,17 +101,8 @@ async fn spatial_columns_are_typed_by_subtype_and_read_as_geojson() {
     assert!(sdl.contains("spot: GeographyPoint"), "{sdl}");
     assert!(sdl.contains("shape: GeometryInterface"), "{sdl}");
     assert!(sdl.contains("scalar GeoJSON"), "{sdl}");
-    let filter = sdl
-        .split("input PlaceFilter {")
-        .nth(1)
-        .expect("filter")
-        .split('}')
-        .next()
-        .expect("body");
-    assert!(
-        !filter.contains("location"),
-        "spatial columns are not filterable: {filter}"
-    );
+    assert!(sdl.contains("location: GeometryFilter"), "{sdl}");
+    assert!(sdl.contains("spot: GeographyFilter"), "{sdl}");
 
     let schema = schema(&url, true).await;
     let db: Arc<dyn Database> = Arc::new(TestDb(client(&url).await));
@@ -201,4 +192,88 @@ async fn geojson_writes_are_stored_as_geometry() {
         .batch_execute("ROLLBACK")
         .await
         .expect("rollback");
+}
+
+#[tokio::test]
+async fn spatial_columns_filter_by_geojson_relations() {
+    let Some(url) = postgis_url() else { return };
+    let schema = schema(&url, true).await;
+    let db: Arc<dyn Database> = Arc::new(TestDb(client(&url).await));
+    let square =
+        r#"{ type: "Polygon", coordinates: [[[0, 0], [10, 0], [10, 50], [0, 50], [0, 0]]] }"#;
+
+    let intersects = run(
+        &schema,
+        &format!(
+            r#"{{ allPlaces(filter: {{ location: {{ intersects: {square} }} }}) {{ nodes {{ name }} }} }}"#
+        ),
+        Some(db.clone()),
+    )
+    .await;
+    assert_eq!(
+        intersects["allPlaces"]["nodes"],
+        json!([{ "name": "Cafe" }])
+    );
+
+    let outside = run(
+        &schema,
+        r#"{ allPlaces(filter: { location: { within: { type: "Polygon", coordinates: [[[20, 20], [30, 20], [30, 30], [20, 20]]] } } }) { nodes { name } } }"#,
+        Some(db.clone()),
+    )
+    .await;
+    assert_eq!(outside["allPlaces"]["nodes"], json!([]));
+
+    // `geography` takes the same GeoJSON; the Cafe's spot (-0.12, 51.5) is outside the square.
+    let geography = run(
+        &schema,
+        &format!(
+            r#"{{ allPlaces(filter: {{ spot: {{ intersects: {square} }} }}) {{ nodes {{ name }} }} }}"#
+        ),
+        Some(db.clone()),
+    )
+    .await;
+    assert_eq!(geography["allPlaces"]["nodes"], json!([]));
+
+    // `multi` is SRID 3857, whose triangle spans x 0..1000 metres. A GeoJSON point at (0.5, 0.2) degrees
+    // is about (55660, 22260) metres, outside it, so it is only found when the value is transformed.
+    let transformed = run(
+        &schema,
+        r#"{ allPlaces(filter: { multi: { intersects: { type: "Point", coordinates: [0.5, 0.2] } } }) { nodes { name } } }"#,
+        Some(db),
+    )
+    .await;
+    assert_eq!(transformed["allPlaces"]["nodes"], json!([]));
+}
+
+#[tokio::test]
+async fn spatial_operators_and_geography_matches_find_rows() {
+    let Some(url) = postgis_url() else { return };
+    let schema = schema(&url, true).await;
+    let db: Arc<dyn Database> = Arc::new(TestDb(client(&url).await));
+
+    // `&&` and `=` are operators, qualified with the schema the column's type is written with.
+    let bbox = run(
+        &schema,
+        r#"{ allPlaces(filter: { location: { bboxIntersects2D: { type: "Polygon", coordinates: [[[0, 0], [10, 0], [10, 50], [0, 50], [0, 0]]] } } }) { nodes { name } } }"#,
+        Some(db.clone()),
+    )
+    .await;
+    assert_eq!(bbox["allPlaces"]["nodes"], json!([{ "name": "Cafe" }]));
+
+    let equal = run(
+        &schema,
+        r#"{ allPlaces(filter: { location: { exactlyEquals: { type: "Point", coordinates: [8.5, 47.5] } } }) { nodes { name } } }"#,
+        Some(db.clone()),
+    )
+    .await;
+    assert_eq!(equal["allPlaces"]["nodes"], json!([{ "name": "Cafe" }]));
+
+    // The Cafe's `spot` is (-0.12, 51.5), inside this square, so a geography relation matches it.
+    let geography = run(
+        &schema,
+        r#"{ allPlaces(filter: { spot: { coveredBy: { type: "Polygon", coordinates: [[[-1, 50], [0, 50], [0, 52], [-1, 52], [-1, 50]]] } } }) { nodes { name } } }"#,
+        Some(db),
+    )
+    .await;
+    assert_eq!(geography["allPlaces"]["nodes"], json!([{ "name": "Cafe" }]));
 }

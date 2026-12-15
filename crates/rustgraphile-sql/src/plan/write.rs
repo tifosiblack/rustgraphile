@@ -396,19 +396,13 @@ pub(super) fn value_sql(planner: &mut Planner<'_>, assignment: &Assignment) -> S
     }
 }
 
-/// A GeoJSON value read as a spatial column. GeoJSON is WGS 84, so a geometry is transformed to the
-/// SRID of its column. A `geography` column takes the SRID 4326 that GeoJSON gives.
+/// A GeoJSON value written to a spatial column, cast to the column's type.
 fn spatial_value_sql(pg_type: &str, placeholder: &str) -> Option<String> {
     let spatial = parse_spatial_type(pg_type)?;
-    let schema = schema_prefix(&spatial);
-    let geojson = format!("{schema}ST_GeomFromGeoJSON({placeholder}::text)");
-    let value = match spatial.kind {
-        SpatialKind::Geometry if spatial.srid > 0 => {
-            format!("{schema}ST_Transform({geojson}, {})", spatial.srid)
-        }
-        _ => geojson,
-    };
-    Some(format!("({value})::{pg_type}"))
+    Some(format!(
+        "({})::{pg_type}",
+        geojson_value(&spatial, placeholder)
+    ))
 }
 
 /// `col = value AND ...`, qualified by `alias` when given.

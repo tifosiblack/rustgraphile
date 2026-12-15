@@ -8,7 +8,8 @@ use rustgraphile_sql::Op;
 
 use super::FilterKind;
 use super::kinds::{
-    ArrayPlugin, InetPlugin, JsonbPlugin, KeyValueHashPlugin, RangePlugin, TsVectorPlugin,
+    ArrayPlugin, InetPlugin, JsonbPlugin, KeyValueHashPlugin, RangePlugin, SpatialPlugin,
+    TsVectorPlugin,
 };
 use super::operators::{
     DISTINCT_FROM, DISTINCT_FROM_INSENSITIVE, ENDS_WITH, ENDS_WITH_INSENSITIVE, EQUAL_TO,
@@ -275,5 +276,6 @@ pub fn builtin_plugins() -> Vec<Arc<dyn FilterPlugin>> {
         Arc::new(TsVectorPlugin),
         Arc::new(JsonbPlugin),
         Arc::new(KeyValueHashPlugin),
+        Arc::new(SpatialPlugin),
     ]
 }

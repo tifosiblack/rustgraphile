@@ -34,3 +34,10 @@ INSERT INTO public.places (id, name, location, route, area, shape, spot, elevate
     'SRID=4326;GEOMETRYCOLLECTION(POINT(1 2), LINESTRING(0 0, 1 1))',
     'SRID=3857;MULTIPOLYGON(((0 0, 1000 0, 1000 1000, 0 0)))'),
 (2, 'Nowhere', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+-- Filters on unindexed columns are omitted by default, so the filtered columns have GiST indexes, as
+-- PostGIS usually has.
+CREATE INDEX places_location_idx ON public.places USING gist (location);
+CREATE INDEX places_route_idx ON public.places USING gist (route);
+CREATE INDEX places_spot_idx ON public.places USING gist (spot);
+CREATE INDEX places_multi_idx ON public.places USING gist (multi);

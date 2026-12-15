@@ -15,9 +15,8 @@ counterpart:
 | `omit-archived` | `@graphile-contrib/pg-omit-archived` 4.0.0-rc.1, with `pgArchivedColumnName: "archived_at"` |
 
 `fulltext-filter`, `fancy-mutations`, `reasonable-limits`, `rate-limits` and `postgis` have no v5 counterpart on npm
-(only v4 versions, or none), so they are not compared. `postgis` follows the v4 `@graphile/postgis` README, and omits
-its `connection-filter` integration (spatial columns have no filter) and its computed `area`, `length` and `centroid`
-fields. `RG_PLUGINS` (comma-separated, default
+(only v4 versions, or none), so they are not compared. `postgis` follows the v4 `@graphile/postgis` README and its
+`connection-filter-postgis` filters, but omits the computed `area`, `length` and `centroid` fields. `RG_PLUGINS` (comma-separated, default
 `filter,many-to-many`, Rustgraphile's default) selects them for `dump-postgraphile.mjs` and for the
 PostGraphile CLI through `conformance/graphile.config.mjs`.
 

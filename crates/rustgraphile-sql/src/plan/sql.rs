@@ -85,6 +85,21 @@ pub(super) fn spatial_expr(column: &str, spatial: &Spatial) -> String {
     )
 }
 
+/// The spatial value of GeoJSON bound as `placeholder`, for a column of `spatial`: a geometry is
+/// transformed to the column's SRID, as GeoJSON is WGS 84, and a geography takes SRID 4326 as GeoJSON
+/// gives it. No type modifier is applied, so the value may be a different shape from the column's.
+pub(super) fn geojson_value(spatial: &Spatial, placeholder: &str) -> String {
+    let schema = schema_prefix(spatial);
+    let geojson = format!("{schema}ST_GeomFromGeoJSON({placeholder}::text)");
+    match spatial.kind {
+        SpatialKind::Geometry if spatial.srid > 0 => {
+            format!("{schema}ST_Transform({geojson}, {})", spatial.srid)
+        }
+        SpatialKind::Geometry => geojson,
+        SpatialKind::Geography => format!("({geojson})::{schema}geography"),
+    }
+}
+
 /// `gis.` for a type written as `gis.geometry`, and nothing for one on the search path.
 pub(super) fn schema_prefix(spatial: &Spatial) -> String {
     spatial

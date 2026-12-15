@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock};
 use async_graphql::dynamic::{InputObject, InputValue, TypeRef};
 use rustgraphile_model::{
     Codec, Model, ModelField, ModelFunction, ModelResource, Relation, RelationKind, Scalar,
+    SpatialKind,
 };
 use rustgraphile_sql::{
     AggregateCondition, AggregateFunction, COLUMN_AGGREGATES, Filter, Op, Param, Quantifier,
@@ -74,6 +75,8 @@ pub enum FilterKind {
     KeyValueHash,
     /// `tsvector`, for full-text search.
     TsVector,
+    /// A PostGIS `geometry` or `geography` column. Its operators take GeoJSON values.
+    Spatial(SpatialKind),
 }
 
 impl FilterKind {
@@ -84,7 +87,8 @@ impl FilterKind {
             FilterKind::Inet
             | FilterKind::Jsonb
             | FilterKind::KeyValueHash
-            | FilterKind::TsVector => None,
+            | FilterKind::TsVector
+            | FilterKind::Spatial(_) => None,
         }
     }
 
@@ -99,6 +103,7 @@ impl FilterKind {
         match self {
             FilterKind::Inet => Scalar::Inet.graphql_name(),
             FilterKind::TsVector => "TSVector",
+            FilterKind::Spatial(_) => crate::spatial::GEOJSON,
             other => other.value_scalar().graphql_name(),
         }
     }
@@ -186,6 +191,8 @@ impl FilterSchema {
                 FilterKind::Jsonb,
                 FilterKind::KeyValueHash,
                 FilterKind::TsVector,
+                FilterKind::Spatial(SpatialKind::Geometry),
+                FilterKind::Spatial(SpatialKind::Geography),
             ]);
         let kinds = candidates
             .filter(|kind| {
@@ -1268,6 +1275,8 @@ fn filter_type_name(kind: FilterKind) -> String {
         FilterKind::Jsonb => "JSONFilter".to_owned(),
         FilterKind::KeyValueHash => "KeyValueHashFilter".to_owned(),
         FilterKind::TsVector => "TSVectorFilter".to_owned(),
+        FilterKind::Spatial(SpatialKind::Geometry) => "GeometryFilter".to_owned(),
+        FilterKind::Spatial(SpatialKind::Geography) => "GeographyFilter".to_owned(),
     }
 }
 
@@ -1285,6 +1294,7 @@ fn kind_of(codec: &Codec, pg_type: &str) -> Option<FilterKind> {
         }
         Codec::Scalar(Scalar::Inet) => Some(FilterKind::Inet),
         Codec::Scalar(Scalar::Hstore) => Some(FilterKind::KeyValueHash),
+        Codec::Spatial(spatial) => Some(FilterKind::Spatial(spatial.kind)),
         Codec::Scalar(scalar) => filterable(scalar).then_some(FilterKind::Scalar(*scalar)),
         Codec::List(inner) => match inner.base() {
             Codec::Scalar(scalar) if filterable(scalar) => Some(FilterKind::Array(*scalar)),
