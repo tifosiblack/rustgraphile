@@ -60,6 +60,35 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  postgis:
+    name: Test (PostGIS 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgis:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: rustgraphile
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      POSTGIS_DATABASE_URL: postgres://postgres:postgres@localhost:5433/rustgraphile
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Load PostGIS fixture
+        run: psql "$POSTGIS_DATABASE_URL" -v ON_ERROR_STOP=1 -f fixtures/postgis.sql
+      - name: Test
+        run: cargo test -p rustgraphile-schema --test postgis --locked
+
   msrv:
     name: Build on Rust 1.89
     runs-on: ubuntu-latest

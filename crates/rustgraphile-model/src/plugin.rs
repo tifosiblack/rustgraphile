@@ -72,6 +72,12 @@ pub trait ModelPlugin: Send + Sync + Debug {
     fn archive_column(&self, _resource: &Resource) -> Option<ArchiveColumn> {
         None
     }
+
+    /// Whether `geometry` and `geography` columns are typed by their subtype and SRID, with GeoJSON
+    /// input and output (the `postgis` plugin). Without it they are text, as PostgreSQL renders them.
+    fn spatial_types(&self) -> bool {
+        false
+    }
 }
 
 /// A foreign-key relation being named. The field goes on `owner` and reaches `remote` rows; each

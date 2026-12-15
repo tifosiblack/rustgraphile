@@ -70,8 +70,28 @@ pub(super) fn column_expr(alias: &str, field: &ModelField) -> String {
         codec if text_output(codec) => format!("({column})::text"),
         Codec::Scalar(Scalar::Bytes) => format!("encode({column}, 'base64')"),
         Codec::Range { element, .. } => range_expr(&column, element),
+        Codec::Spatial(spatial) => spatial_expr(&column, spatial),
         _ => column,
     }
+}
+
+/// A spatial value as `{srid, zmflag, geojson}`: the SRID, PostGIS's dimension flag (0 XY, 1 XYM, 2 XYZ
+/// and 3 XYZM) and the GeoJSON. Functions take the type's schema prefix, as the type does.
+pub(super) fn spatial_expr(column: &str, spatial: &Spatial) -> String {
+    let schema = schema_prefix(spatial);
+    let geometry = format!("({column})::{schema}geometry");
+    format!(
+        "CASE WHEN {column} IS NULL THEN NULL ELSE json_build_object('srid', {schema}ST_SRID({geometry}), 'zmflag', {schema}ST_Zmflag({geometry}), 'geojson', {schema}ST_AsGeoJSON({geometry})::json) END"
+    )
+}
+
+/// `gis.` for a type written as `gis.geometry`, and nothing for one on the search path.
+pub(super) fn schema_prefix(spatial: &Spatial) -> String {
+    spatial
+        .schema
+        .as_deref()
+        .map(|schema| format!("{schema}."))
+        .unwrap_or_default()
 }
 
 /// A range as `{empty, start, end}`. Unbounded sides and the sides of an empty range are `null`, which

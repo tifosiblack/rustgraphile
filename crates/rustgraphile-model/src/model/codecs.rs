@@ -116,6 +116,7 @@ pub(super) fn collect_enums(codec: &Codec, out: &mut BTreeMap<Oid, String>) {
         | Codec::Composite(_)
         | Codec::Range { .. }
         | Codec::Unsupported(_)
+        | Codec::Spatial(_)
         | Codec::Domain { .. } => {}
     }
 }

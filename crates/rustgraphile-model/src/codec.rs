@@ -72,6 +72,129 @@ pub enum Codec {
         name: String,
         base: Box<Codec>,
     },
+    /// A PostGIS `geometry` or `geography` column. Only mapped when the model plugin asks for
+    /// spatial types (the `postgis` plugin); otherwise it is `Unsupported`.
+    Spatial(Spatial),
+}
+
+/// The PostGIS kind of a spatial type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpatialKind {
+    /// `geometry`, in a planar SRID.
+    Geometry,
+    /// `geography`, on the sphere. Its coordinates are longitude and latitude.
+    Geography,
+}
+
+/// The subtype a spatial type's modifier names. The names are PostGIS's, and also the GeoJSON
+/// `type` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpatialSubtype {
+    Point,
+    LineString,
+    Polygon,
+    MultiPoint,
+    MultiLineString,
+    MultiPolygon,
+    GeometryCollection,
+}
+
+impl SpatialSubtype {
+    pub const ALL: [SpatialSubtype; 7] = [
+        SpatialSubtype::Point,
+        SpatialSubtype::LineString,
+        SpatialSubtype::Polygon,
+        SpatialSubtype::MultiPoint,
+        SpatialSubtype::MultiLineString,
+        SpatialSubtype::MultiPolygon,
+        SpatialSubtype::GeometryCollection,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SpatialSubtype::Point => "Point",
+            SpatialSubtype::LineString => "LineString",
+            SpatialSubtype::Polygon => "Polygon",
+            SpatialSubtype::MultiPoint => "MultiPoint",
+            SpatialSubtype::MultiLineString => "MultiLineString",
+            SpatialSubtype::MultiPolygon => "MultiPolygon",
+            SpatialSubtype::GeometryCollection => "GeometryCollection",
+        }
+    }
+
+    /// The subtype with the GeoJSON `type` name `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// A spatial column's type, with the subtype, dimensions and SRID its type modifier names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spatial {
+    pub kind: SpatialKind,
+    /// The schema prefix the type is written with, as `format_type` writes it: `gis` for
+    /// `gis.geometry`, quoted when it needs quotes. `None` when the type is on the search path.
+    /// Functions are qualified with it, so they are reached the same way as the type.
+    pub schema: Option<String>,
+    /// The subtype, or `None` when the column takes any geometry (`geometry`, or
+    /// `geometry(Geometry, srid)`).
+    pub subtype: Option<SpatialSubtype>,
+    pub has_z: bool,
+    pub has_m: bool,
+    /// The SRID from the type modifier, or 0 when there is none.
+    pub srid: i32,
+}
+
+/// Reads a `geometry` or `geography` type as `format_type` writes it, such as `geometry(PointZ,4326)`
+/// or `gis.geography(Point,4326)`. `None` for other types, and for subtypes this does not name (such
+/// as `CircularString`).
+pub fn parse_spatial_type(type_name: &str) -> Option<Spatial> {
+    let (head, modifier) = match type_name.split_once('(') {
+        Some((head, rest)) => (head, Some(rest.strip_suffix(')')?)),
+        None => (type_name, None),
+    };
+    let (schema, base) = match head.rsplit_once('.') {
+        Some((schema, base)) => (Some(schema.to_owned()), base),
+        None => (None, head),
+    };
+    let kind = match base {
+        "geometry" => SpatialKind::Geometry,
+        "geography" => SpatialKind::Geography,
+        _ => return None,
+    };
+    let (subtype_text, srid) = match modifier {
+        None => ("", 0),
+        Some(modifier) => {
+            let (subtype, srid) = modifier.split_once(',').unwrap_or((modifier, "0"));
+            (subtype.trim(), srid.trim().parse().ok()?)
+        }
+    };
+    let (subtype, has_z, has_m) = subtype_modifier(subtype_text)?;
+    Some(Spatial {
+        kind,
+        schema,
+        subtype,
+        has_z,
+        has_m,
+        srid,
+    })
+}
+
+/// The subtype and dimensions in a modifier such as `PointZM`. An empty modifier takes any
+/// geometry in two dimensions.
+fn subtype_modifier(text: &str) -> Option<(Option<SpatialSubtype>, bool, bool)> {
+    if text.is_empty() {
+        return Some((None, false, false));
+    }
+    let (name, dims) = ["ZM", "Z", "M"]
+        .into_iter()
+        .find_map(|dims| text.strip_suffix(dims).map(|name| (name, dims)))
+        .unwrap_or((text, ""));
+    let subtype = match name {
+        "Geometry" => None,
+        other => Some(SpatialSubtype::from_name(other)?),
+    };
+    Some((subtype, dims.contains('Z'), dims.contains('M')))
 }
 
 impl Codec {
@@ -205,6 +328,34 @@ mod tests {
             codec_for(&types, 901),
             Codec::List(Box::new(Codec::Scalar(Scalar::String)))
         );
+    }
+
+    #[test]
+    fn parses_spatial_type_modifiers() {
+        assert_eq!(
+            parse_spatial_type("geometry(PointZ,4326)"),
+            Some(Spatial {
+                kind: SpatialKind::Geometry,
+                schema: None,
+                subtype: Some(SpatialSubtype::Point),
+                has_z: true,
+                has_m: false,
+                srid: 4326,
+            })
+        );
+        let geography = parse_spatial_type("gis.geography(Point,4326)").expect("geography");
+        assert_eq!(geography.kind, SpatialKind::Geography);
+        assert_eq!(geography.schema.as_deref(), Some("gis"));
+        assert_eq!(
+            parse_spatial_type("geometry").map(|s| (s.subtype, s.srid)),
+            Some((None, 0))
+        );
+        assert_eq!(
+            parse_spatial_type("geometry(Geometry,3857)").map(|s| (s.subtype, s.srid)),
+            Some((None, 3857))
+        );
+        assert_eq!(parse_spatial_type("geometry(CircularString,4326)"), None);
+        assert_eq!(parse_spatial_type("text"), None);
     }
 
     #[test]

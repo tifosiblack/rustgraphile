@@ -18,6 +18,7 @@ mod resolve;
 mod root;
 mod sdl;
 mod selection;
+mod spatial;
 mod subscriptions;
 mod types;
 mod uploads;
@@ -458,6 +459,8 @@ pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema
         builder = builder.register(input);
     }
     objects.extend(types::range_objects(&model));
+    objects.extend(spatial::objects(&model));
+    interfaces.extend(spatial::interfaces(&model));
     let (composite_objects, composite_inputs) = types::composite_types(&model);
     objects.extend(composite_objects);
     for input in composite_inputs {

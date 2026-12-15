@@ -11,7 +11,7 @@ mod schema;
 mod uploads;
 
 pub use fulltext::{FullTextFilter, FullTextOperators};
-pub use model::{PgOmitArchived, SimplifyInflection};
+pub use model::{PgOmitArchived, PostGis, SimplifyInflection};
 pub use schema::{
     ConnectionFilter, FancyMutations, PgAggregates, PgOrderByRelated, RateLimits, ReasonableLimits,
 };
@@ -26,6 +26,7 @@ pub fn builtin_model_plugin(name: &str) -> Option<Arc<dyn ModelPlugin>> {
     match name {
         "simplify-inflection" => Some(Arc::new(SimplifyInflection)),
         "omit-archived" => Some(Arc::new(PgOmitArchived)),
+        "postgis" => Some(Arc::new(PostGis)),
         "many-to-many" => Some(Arc::new(ManyToMany)),
         _ => None,
     }

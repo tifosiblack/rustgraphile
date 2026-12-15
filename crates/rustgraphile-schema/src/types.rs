@@ -11,12 +11,13 @@ use async_graphql::dynamic::{
 use async_graphql::{Name, Value};
 use rustgraphile_model::{
     Codec, Model, ModelArg, ModelEnum, ModelField, ModelFunction, ModelResource, Polymorphic,
-    PolymorphicMode, RelationKind, Scalar as PgScalar,
+    PolymorphicMode, RelationKind, Scalar as PgScalar, Spatial,
 };
 
 use crate::filter::FilterSchema;
 use crate::order;
 use crate::selection;
+use crate::spatial;
 use rustgraphile_sql::COLUMN_AGGREGATES;
 
 /// Custom scalars used for PostgreSQL types that have no built-in GraphQL equivalent.
@@ -119,6 +120,7 @@ pub fn custom_scalars(model: &Model, using: ScalarUse) -> Vec<Scalar> {
             match name.as_str() {
                 "Cursor" => scalar.description(crate::descriptions::CURSOR_SCALAR),
                 "TSVector" => scalar.description(crate::descriptions::TSVECTOR_SCALAR),
+                "GeoJSON" => scalar.description(crate::descriptions::GEOJSON_SCALAR),
                 _ => scalar,
             }
         })
@@ -152,6 +154,9 @@ fn collect_scalars(model: &Model, codec: &Codec, out: &mut BTreeSet<String>) {
                 out.insert("JSON".to_owned());
             }
         },
+        Codec::Spatial(_) => {
+            out.insert(spatial::GEOJSON.to_owned());
+        }
         _ => {}
     }
 }
@@ -202,6 +207,7 @@ pub fn input_type(model: &Model, codec: &Codec) -> TypeRef {
             Some(composite) => TypeRef::named(&composite.input_name),
             None => TypeRef::named("JSON"),
         },
+        Codec::Spatial(_) => TypeRef::named(spatial::GEOJSON),
         other => codec_type(model, other),
     }
 }
@@ -350,6 +356,7 @@ pub fn codec_type(model: &Model, codec: &Codec) -> TypeRef {
         Codec::Unsupported(_) => TypeRef::named("String"),
         Codec::Range { element, .. } => TypeRef::named(range_type_name(element)),
         Codec::Domain { name, .. } => TypeRef::named(domain_type_name(name)),
+        Codec::Spatial(spatial) => TypeRef::named(spatial::column_type_name(spatial)),
     }
 }
 
@@ -397,11 +404,16 @@ pub(crate) struct FieldSpec {
     description: Option<String>,
     shape: EnumShape,
     arguments: Vec<InputValue>,
+    /// The type of a spatial column, which reads its GeoJSON value rather than projecting it.
+    spatial: Option<Spatial>,
 }
 
 impl FieldSpec {
     fn object_field(self, object: &str) -> Field {
-        let field = projected(object, &self.name, self.ty.clone(), self.shape);
+        let field = match &self.spatial {
+            Some(spatial) => spatial::column_field(&self.name, self.ty.clone(), spatial),
+            None => projected(object, &self.name, self.ty.clone(), self.shape),
+        };
         let field = self.arguments.into_iter().fold(field, Field::argument);
         with_description(field, self.description.as_deref())
     }
@@ -562,6 +574,7 @@ fn object_specs(
             description: Some(crate::descriptions::NODE_ID.to_owned()),
             shape: EnumShape::None,
             arguments: Vec::new(),
+            spatial: None,
         });
     }
     for field in resource
@@ -575,6 +588,10 @@ fn object_specs(
             description: field.description.clone(),
             shape: enum_shape(&field.codec),
             arguments: Vec::new(),
+            spatial: match &field.codec {
+                Codec::Spatial(spatial) => Some(spatial.clone()),
+                _ => None,
+            },
         });
     }
     for relation in &resource.relations {
@@ -604,6 +621,7 @@ fn object_specs(
             description: None,
             shape: EnumShape::None,
             arguments,
+            spatial: None,
         });
     }
     for union_ref in &resource.union_refs {
@@ -613,6 +631,7 @@ fn object_specs(
             description: None,
             shape: EnumShape::None,
             arguments: Vec::new(),
+            spatial: None,
         });
     }
     for function in &resource.computed {
@@ -638,6 +657,7 @@ fn object_specs(
             description: function.description.clone(),
             shape: EnumShape::None,
             arguments,
+            spatial: None,
         });
     }
     specs
@@ -1076,7 +1096,7 @@ pub(crate) fn projected(object: &str, name: &str, ty: TypeRef, shape: EnumShape)
 }
 
 /// The JSON value a resolver's parent object was read from.
-fn parent_json<'a>(parent: &'a FieldValue<'a>) -> Option<&'a Value> {
+pub(crate) fn parent_json<'a>(parent: &'a FieldValue<'a>) -> Option<&'a Value> {
     parent.as_value().or_else(|| parent.downcast_ref::<Value>())
 }
 

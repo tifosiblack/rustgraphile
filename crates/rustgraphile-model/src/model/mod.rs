@@ -9,7 +9,7 @@ use rustgraphile_introspect::{
     TypeKind, Volatility,
 };
 
-use crate::codec::{Codec, codec_for};
+use crate::codec::{Codec, codec_for, parse_spatial_type};
 use crate::inflect::{Inflector, camel_case};
 use crate::plugin::{ArchiveColumn, ManyToMany, ModelPlugin, RelationNaming};
 

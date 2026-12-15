@@ -387,10 +387,28 @@ pub(super) fn bulk_result(
     Ok(planner.finish(sql))
 }
 
-/// `$n::text::<type>` for a bound value.
+/// `$n::text::<type>` for a bound value, or the GeoJSON conversion for a spatial column.
 pub(super) fn value_sql(planner: &mut Planner<'_>, assignment: &Assignment) -> String {
     let placeholder = planner.param(assignment.value.clone());
-    format!("{placeholder}::text::{}", assignment.pg_type)
+    match spatial_value_sql(&assignment.pg_type, &placeholder) {
+        Some(sql) => sql,
+        None => format!("{placeholder}::text::{}", assignment.pg_type),
+    }
+}
+
+/// A GeoJSON value read as a spatial column. GeoJSON is WGS 84, so a geometry is transformed to the
+/// SRID of its column. A `geography` column takes the SRID 4326 that GeoJSON gives.
+fn spatial_value_sql(pg_type: &str, placeholder: &str) -> Option<String> {
+    let spatial = parse_spatial_type(pg_type)?;
+    let schema = schema_prefix(&spatial);
+    let geojson = format!("{schema}ST_GeomFromGeoJSON({placeholder}::text)");
+    let value = match spatial.kind {
+        SpatialKind::Geometry if spatial.srid > 0 => {
+            format!("{schema}ST_Transform({geojson}, {})", spatial.srid)
+        }
+        _ => geojson,
+    };
+    Some(format!("({value})::{pg_type}"))
 }
 
 /// `col = value AND ...`, qualified by `alias` when given.
