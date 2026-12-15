@@ -28,7 +28,8 @@ use serde_json::{Map, Value};
 
 pub use operators::{Lowering, Operator, ValueType};
 pub use plugins::{
-    CompareFilterPlugin, ComparisonPlugin, FilterPlugin, NullPlugin, PatternPlugin, builtin_plugins,
+    CompareFilterPlugin, ComparisonPlugin, FilterPlugin, NullPlugin, PatternPlugin,
+    SqlFilterPlugin, builtin_plugins,
 };
 
 /// Scalars that can get a `<Scalar>Filter` input. JSON and bytes have no useful
@@ -162,6 +163,8 @@ pub struct FilterSchema {
     /// Set by `aggregates`: `orderBy` gains the aggregates of to-many relations, and to-many
     /// relation filters gain `aggregates`.
     aggregates: bool,
+    /// Extra `orderBy` values, from `SchemaOptions::order_by`.
+    order_plugins: Vec<Arc<dyn crate::order::OrderByPlugin>>,
     /// The tables with a filter input, by schema, computed once from the model on first use.
     /// Schema building and every filter argument ask, often for the same tables.
     with_input: OnceLock<HashMap<String, HashSet<String>>>,
@@ -218,6 +221,7 @@ impl FilterSchema {
             kinds,
             related_order: None,
             aggregates: false,
+            order_plugins: Vec::new(),
             with_input: OnceLock::new(),
         }
     }
@@ -236,6 +240,19 @@ impl FilterSchema {
     pub fn with_aggregates(mut self, enabled: bool) -> Self {
         self.aggregates = enabled;
         self
+    }
+
+    /// Adds the `orderBy` values of `plugins`, after the generated ones.
+    pub fn with_order_plugins(
+        mut self,
+        plugins: Vec<Arc<dyn crate::order::OrderByPlugin>>,
+    ) -> Self {
+        self.order_plugins = plugins;
+        self
+    }
+
+    pub(crate) fn order_plugins(&self) -> &[Arc<dyn crate::order::OrderByPlugin>] {
+        &self.order_plugins
     }
 
     pub fn aggregates(&self) -> bool {

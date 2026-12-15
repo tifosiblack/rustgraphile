@@ -6,7 +6,24 @@
 //! - [`ServerVersion`], a schema plugin that adds a root query field;
 //! - [`Heartbeat`], a schema plugin that adds a new object type and a subscription;
 //! - [`RowChanges`], a schema plugin that streams a table's row changes to subscribers;
-//! - [`DifferentFrom`], a filter plugin that adds an operator to the filter inputs.
+//! - [`DifferentFrom`], a filter plugin that adds an operator to the filter inputs;
+//! - [`regex_filter`] and [`divisible_by_filter`], filter operators written as SQL templates with the
+//!   `SqlFilterPlugin` helper;
+//! - [`custom_sorts`], `orderBy` values declared with the `CustomOrderBy` helper, and
+//!   [`UnindexedColumnsOrder`], an `OrderByPlugin` written by hand;
+//! - [`ListInflection`], a model plugin with its own naming scheme;
+//! - [`ImageStore`] and [`ImageUploads`], an upload store that accepts images only, and the schema
+//!   plugin that installs it.
+
+mod filter;
+mod inflection;
+mod order_by;
+mod uploads;
+
+pub use filter::{divisible_by_filter, regex_filter};
+pub use inflection::ListInflection;
+pub use order_by::{UnindexedColumnsOrder, custom_sorts};
+pub use uploads::{ImageStore, ImageUploads};
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

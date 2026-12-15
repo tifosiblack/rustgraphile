@@ -266,6 +266,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         order_by_related: false,
         order_by_related_column_aggregates: false,
         order_by_related_depth: 1,
+        order_by: Vec::new(),
         reasonable_limits: false,
         rate_limits: None,
     };

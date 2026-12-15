@@ -225,6 +225,14 @@ impl Planner<'_> {
                 let query = textual(self, &single(values)?);
                 format!("{col} @@ websearch_to_tsquery({query})")
             }
+            Op::Template(template) => {
+                let value = if template.contains("{value}") {
+                    typed(self, &single(values)?)
+                } else {
+                    String::new()
+                };
+                format!("({})", fill_template(template, &col, &value))
+            }
             Op::HasAllKeys | Op::HasAnyKeys => {
                 let keys = format!("{}::text::text[]", self.param(single(values)?));
                 format!("{col} {} {keys}", op.infix_symbol().unwrap_or_default())
@@ -252,5 +260,49 @@ impl Planner<'_> {
                 format!("{col} {symbol} {value}")
             }
         })
+    }
+}
+
+/// `template` with `{column}` and `{value}` replaced in one pass, so text that a replacement
+/// brings in is never read as a placeholder.
+fn fill_template(template: &str, column: &str, value: &str) -> String {
+    let mut out = String::with_capacity(template.len() + column.len() + value.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        if let Some(after) = tail.strip_prefix("{column}") {
+            out.push_str(column);
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("{value}") {
+            out.push_str(value);
+            rest = after;
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fill_template;
+
+    #[test]
+    fn templates_fill_every_placeholder_once() {
+        assert_eq!(
+            fill_template(
+                "{column} % {value} = 0 OR {column} = {value}",
+                "t.\"id\"",
+                "$1"
+            ),
+            "t.\"id\" % $1 = 0 OR t.\"id\" = $1"
+        );
+        assert_eq!(
+            fill_template("{column} ~ '{x}'", "t.\"{value}\"", "$1"),
+            "t.\"{value}\" ~ '{x}'"
+        );
     }
 }

@@ -5,6 +5,16 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+- **Added:** custom `orderBy` values through `OrderByPlugin` and `SchemaOptions::order_by`, with the `CustomOrderBy`
+  helper and `OrderKey::asc`/`OrderKey::desc`. A taken or invalid value, or a key naming an unknown column, fails the
+  schema build.
+- **Added:** `SqlFilterPlugin`, for filter operators written as SQL templates (`{column} ~ {value}`), with the value
+  always bound as a parameter (`Op::Template`).
+- **Added:** more plugins in `examples/custom-plugin`: SQL-template filters, custom sorts, a custom naming scheme and an
+  image-only upload store.
+- **Breaking for library users:** `SchemaOptions` has a new `order_by` field, so struct literals without
+  `..SchemaOptions::default()` must set it; `Op` has a new `Template` variant.
+
 ## 0.1.0
 
 ### Highlights

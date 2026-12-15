@@ -128,6 +128,10 @@ pub enum Op {
     HasKey,
     HasAllKeys,
     HasAnyKeys,
+    /// A SQL template written by a plugin, such as `{column} ~ {value}`. `{column}` is replaced by
+    /// the compared column and `{value}` by the bound parameter, cast to the compared type; the
+    /// value is never spliced into the SQL. Each placeholder may appear any number of times.
+    Template(&'static str),
 }
 
 impl Op {
@@ -260,6 +264,25 @@ pub struct OrderKey {
     pub descending: bool,
     /// Sort by a value on the rows a relation reaches (`order-by-related`).
     pub related: Option<RelatedOrder>,
+}
+
+impl OrderKey {
+    /// Sorts by `column` in ascending order.
+    pub fn asc(column: impl Into<String>) -> Self {
+        Self {
+            column: column.into(),
+            descending: false,
+            related: None,
+        }
+    }
+
+    /// Sorts by `column` in descending order.
+    pub fn desc(column: impl Into<String>) -> Self {
+        Self {
+            descending: true,
+            ..Self::asc(column)
+        }
+    }
 }
 
 /// A sort through a relation: the relation's field name and what to read from the related rows.
