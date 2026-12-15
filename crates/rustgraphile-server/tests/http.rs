@@ -60,7 +60,7 @@ fn token(claims: Value) -> String {
     encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(SECRET.as_bytes()),
+        &EncodingKey::from_secret(SECRET.as_bytes()).expect("key"),
     )
     .expect("encode")
 }
@@ -153,7 +153,7 @@ async fn invalid_tokens_are_rejected_before_touching_the_database() {
     let forged = encode(
         &Header::default(),
         &json!({ "role": "rustgraphile_user" }),
-        &EncodingKey::from_secret(b"wrong"),
+        &EncodingKey::from_secret(b"wrong").expect("key"),
     )
     .unwrap();
     let (status, body) = graphql(&app, TITLES, Some(&forged)).await;
