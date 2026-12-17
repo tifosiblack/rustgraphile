@@ -184,7 +184,7 @@ Operators follow [postgraphile-plugin-connection-filter](https://github.com/grap
 | flag | meaning |
 |---|---|
 | `--watch` | rebuild the schema after DDL. Installs an event trigger at startup, so the role needs permission to create event triggers. Run `watch-sql` to review the statements first |
-| `--subscriptions` | row triggers and the change channel for plugins, served over `/graphql/ws`. Built-in subscriptions are not generated, so a `Subscription` root exists only with a plugin. Events carry primary keys only and are not filtered by row-level security |
+| `--subscriptions` | row triggers and the change channel for plugins, served over `/graphql/ws`. Built-in subscriptions are not generated, so a `Subscription` root exists only with a plugin. Events carry primary keys only. The WebSocket authenticates in its `connection_init` payload, and a plugin that checks rows with `change_is_visible` sends only what the token's role can see |
 
 ## Endpoints
 

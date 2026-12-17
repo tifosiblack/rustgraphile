@@ -71,7 +71,7 @@ Primary-key columns named `id` become `rowId` in keys, lookups, order values and
   introspection lack it. Their member types still implement both.
 - **Union interfaces.** `allApplications` takes `only: [ApplicationType!]`, as PostGraphile does.
 - **Connection arguments.** Root connections (`allX`) take `first`, `after`, `offset`, `filter`, `orderBy`,
-  `last` and `before`, as PostGraphile does, and so do relation and function connections. `last` reads
+  `last` and `before`, as PostGraphile does, and so do relation, computed and function connections. `last` reads
   the rows in reverse order. Without `before`, its cursors count from the end (`offset:-K`), so no count is
   needed. It counts the filtered rows with `before`, or when an `offset:-K` cursor is sent back. The count and
   the page are read in one statement.
@@ -87,8 +87,10 @@ Primary-key columns named `id` become `rowId` in keys, lookups, order values and
 - **Interface nullability.** A union interface field is non-null when any member's field is, so
   `Application.rowId` and `Application.name` are non-null where PostGraphile makes them nullable.
   async-graphql 7's dynamic schema rejects a nullable interface field implemented by a non-null field.
-- **Many-to-many.** Fields, connection and edge types follow pg-many-to-many. Its renaming smart tags
-  (`@manyToManyFieldName`, `@manyToManySimpleFieldName`) are not supported.
+- **Many-to-many.** Fields, connection and edge types follow pg-many-to-many, and take `filter`, `condition`, `orderBy`,
+  `first`/`after`/`offset` and `last`/`before`. Its renaming smart tags (`@manyToManyFieldName`,
+  `@manyToManySimpleFieldName`) are not supported. The schema has no filter on a parent row through a join table, and
+  no writes through a join table, which the conformance comparison finds in neither schema.
 - **`Upload` scalar.** With the `uploads` plugin (off by default), a schema with a writable `bytea` column
   declares `Upload`, so a multipart request can fill the column from a file (see `docs/uploads.md`). The column's input type stays
   `Base64EncodedBinary`, as in PostGraphile.
@@ -119,8 +121,7 @@ Primary-key columns named `id` become `rowId` in keys, lookups, order values and
   parent's has-many children not in the payload are deleted. Many-to-many children (`contactTags` through a
   join table), belongs-to children and nested upserts of existing related rows are not supported yet, so
   the junction rows of a many-to-many relation are not removed either. Matching a child to an existing row
-  uses only its primary key, so a child upserted by a unique name such as `tag.name` is not matched. A bulk `Replace` sets every column that an item provides, so a column the item
-  leaves out is reset to its default, where the plugin keeps the existing value. Bulk update and delete take
+  uses only its primary key, so a child upserted by a unique name such as `tag.name` is not matched. Bulk update and delete take
   no join conditions. `affected` counts parents only, and `items` are in no guaranteed order.
 - **Reasonable limits.** `reasonable-limits` limits only `first`, because connections have no `last` argument.
   The default page size is applied by the resolver, so the schema shows `first` without a default value.

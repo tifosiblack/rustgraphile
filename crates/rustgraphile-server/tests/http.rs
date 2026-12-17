@@ -7,9 +7,9 @@ use axum::http::{Request, StatusCode};
 use jsonwebtoken::{EncodingKey, Header, encode};
 use rustgraphile_introspect::{connect, introspect};
 use rustgraphile_model::{V5Inflector, build};
-use rustgraphile_schema::{SchemaOptions, build_schema};
+use rustgraphile_schema::{Database, SchemaOptions, build_schema};
 use rustgraphile_server::{
-    AppState, PersistedQueries, create_pool, query_digest, router, shared_schema,
+    AppState, PersistedQueries, create_pool, query_digest, router, shared_schema, subscriber_data,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -29,6 +29,14 @@ async fn app_full(
     allowed_roles: Option<Vec<String>>,
     persisted: Option<PersistedQueries>,
 ) -> axum::Router {
+    router(state(graphiql, allowed_roles, persisted).await)
+}
+
+async fn state(
+    graphiql: bool,
+    allowed_roles: Option<Vec<String>>,
+    persisted: Option<PersistedQueries>,
+) -> AppState {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let mut client = connect(&url).await.expect("connect");
     let intro = introspect(&mut client, &["public".to_owned()])
@@ -36,7 +44,7 @@ async fn app_full(
         .expect("introspect");
     let model = Arc::new(build(&intro, &V5Inflector).expect("model"));
     let schema = build_schema(model, &SchemaOptions::default()).expect("schema");
-    let state = AppState {
+    AppState {
         schema: shared_schema(schema),
         pool: create_pool(&url, 4).expect("pool"),
         jwt: std::sync::Arc::new(rustgraphile_server::JwtConfig {
@@ -52,8 +60,7 @@ async fn app_full(
         persisted,
         max_upload_bytes: 10 * 1024 * 1024,
         uploads: false,
-    };
-    router(state)
+    }
 }
 
 fn token(claims: Value) -> String {
@@ -287,6 +294,38 @@ async fn multipart_requests_are_refused_without_the_uploads_plugin() {
         .await
         .expect("body");
     assert!(String::from_utf8_lossy(&bytes).contains("`uploads` plugin"));
+}
+
+#[tokio::test]
+async fn subscriptions_run_as_the_role_of_their_token() {
+    let state = state(false, None, None).await;
+    let bearer = format!(
+        "Bearer {}",
+        token(json!({ "role": "rustgraphile_user", "user_id": 1 }))
+    );
+    let data = subscriber_data(&state, json!({ "Authorization": bearer }))
+        .await
+        .expect("authenticated");
+    let db = data
+        .get(&std::any::TypeId::of::<Arc<dyn Database>>())
+        .and_then(|value| value.downcast_ref::<Arc<dyn Database>>())
+        .expect("a connection");
+    let row = db
+        .client()
+        .query_one("SELECT current_user::text", &[])
+        .await
+        .expect("query");
+    assert_eq!(row.get::<_, String>(0), "rustgraphile_user");
+}
+
+#[tokio::test]
+async fn subscriptions_with_a_bad_token_or_a_disallowed_role_are_refused() {
+    let state = state(false, Some(vec!["rustgraphile_user".to_owned()]), None).await;
+    let bad_token = subscriber_data(&state, json!({ "Authorization": "Bearer nonsense" })).await;
+    assert!(bad_token.is_err());
+    // Without a token the role is the default one, which the allow-list refuses.
+    let anonymous = subscriber_data(&state, json!({})).await;
+    assert!(anonymous.is_err());
 }
 
 #[tokio::test]

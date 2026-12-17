@@ -14,5 +14,6 @@ pub use plan::{
     IncludeArchived, Op, OrderKey, Page, PlanError, Position, Quantifier, Query, RelatedOrder,
     RelatedSort, Selection, plan_bulk_create, plan_bulk_delete, plan_bulk_fetch, plan_bulk_update,
     plan_by_key, plan_connection, plan_connection_with, plan_create, plan_delete,
-    plan_delete_children, plan_function, plan_function_connection, plan_update, text_output,
+    plan_delete_children, plan_function, plan_function_connection, plan_row_visible, plan_update,
+    text_output,
 };

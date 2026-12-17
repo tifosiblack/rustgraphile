@@ -219,6 +219,48 @@ pub fn plan_by_key(
     Ok(planner.finish(sql))
 }
 
+/// Plans `SELECT EXISTS` for the row of `schema.table` whose key columns hold `keys`. Each value is given
+/// as text and cast to its column's type, so keys of any type work. Row-level security applies, so the
+/// result says whether the session's role can see the row.
+pub fn plan_row_visible(
+    model: &Model,
+    schema: &str,
+    table: &str,
+    keys: &[(String, String)],
+) -> Result<Query, PlanError> {
+    let resource = find(model, schema, table)?;
+    if keys.is_empty() {
+        return Err(PlanError::InvalidFilter(
+            "a row visibility check needs its key".to_owned(),
+        ));
+    }
+    let mut planner = Planner::new(model);
+    let alias = planner.alias();
+    let mut conditions = Vec::with_capacity(keys.len());
+    for (column, value) in keys {
+        let field = resource
+            .fields
+            .iter()
+            .find(|f| &f.column == column)
+            .ok_or_else(|| PlanError::UnknownField {
+                table: table.to_owned(),
+                field: column.clone(),
+            })?;
+        let placeholder = planner.param(Param::Text(value.clone()));
+        conditions.push(format!(
+            "{alias}.{} = {placeholder}::text::{}",
+            quote(column),
+            field.pg_type
+        ));
+    }
+    let sql = format!(
+        "SELECT to_json(EXISTS (SELECT 1 FROM {} AS {alias} WHERE {})) AS \"result\"",
+        read_ref(resource),
+        conditions.join(" AND ")
+    );
+    Ok(planner.finish(sql))
+}
+
 fn find<'m>(model: &'m Model, schema: &str, table: &str) -> Result<&'m ModelResource, PlanError> {
     model
         .resource(schema, table)

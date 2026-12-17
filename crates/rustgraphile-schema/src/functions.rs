@@ -68,15 +68,31 @@ pub(crate) fn function_field(
                 };
                 let selection = selection_of(&ctx, model, shape)?;
                 let query = if connection {
+                    let last: Option<i64> = optional_arg(&ctx, "last")?;
                     let first: Option<i64> = match &limits {
-                        Some(limits) => selection::limited_first(&ctx, limits)?,
-                        None => optional_arg(&ctx, "first")?,
+                        Some(limits) if last.is_none() => selection::limited_first(&ctx, limits)?,
+                        _ => optional_arg(&ctx, "first")?,
                     };
                     let after: Option<String> = optional_arg(&ctx, "after")?;
                     let skip: i64 = optional_arg(&ctx, "offset")?.unwrap_or(0);
                     if skip < 0 {
                         return Err(gql("`offset` must not be negative"));
                     }
+                    if last.is_some_and(|n| n < 0) {
+                        return Err(gql("`last` must not be negative"));
+                    }
+                    if let Some(limits) = &limits
+                        && last.is_some_and(|n| n > limits.max)
+                    {
+                        return Err(gql(format!(
+                            "Maximum of {} last records can be requested per page",
+                            limits.max
+                        )));
+                    }
+                    let before = match optional_arg::<String>(&ctx, "before")? {
+                        Some(cursor) => Some(parse_cursor(&cursor)?),
+                        None => None,
+                    };
                     let offset = match after {
                         Some(cursor) => parse_cursor(&cursor)?.plus(1),
                         None => rustgraphile_sql::Position::Start(0),
@@ -84,7 +100,8 @@ pub(crate) fn function_field(
                     let page = Page {
                         limit: first,
                         offset: offset.plus(skip),
-                        ..Default::default()
+                        last,
+                        before,
                     };
                     let filter = match (
                         optional_arg::<serde_json::Value>(&ctx, "filter")?,
@@ -116,6 +133,9 @@ pub(crate) fn function_field(
     }
     if connection {
         for argument in selection::page_arguments(limits.map(|l| l.max)) {
+            field = field.argument(argument);
+        }
+        for argument in selection::backward_arguments() {
             field = field.argument(argument);
         }
         if let Some(argument) = filter_argument {

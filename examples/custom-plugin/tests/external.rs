@@ -9,12 +9,21 @@ use rustgraphile_model::{
 use rustgraphile_schema::async_graphql::Request;
 use rustgraphile_schema::async_graphql::futures_util::StreamExt;
 use rustgraphile_schema::filter::FilterConfig;
-use rustgraphile_schema::{RowChange, SchemaOptions, build_schema};
+use rustgraphile_schema::{Database, RowChange, SchemaOptions, build_schema};
 use serde_json::json;
 
 fn database_url() -> String {
     std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:55432/rustgraphile".to_owned())
+}
+
+/// A connection for subscription resolvers, as the server gives each WebSocket.
+struct Db(tokio_postgres::Client);
+
+impl Database for Db {
+    fn client(&self) -> &tokio_postgres::Client {
+        &self.0
+    }
 }
 
 #[tokio::test]
@@ -106,27 +115,31 @@ async fn row_changes_plugin_streams_only_the_named_table() {
     options.apply(Arc::new(RowChanges));
     let schema = build_schema(Arc::new(model), &options).expect("schema");
     assert!(schema.sdl().contains("rowChanged(table: String!)"));
+    let db: Arc<dyn Database> = Arc::new(Db(connect(&database_url()).await.expect("connect")));
 
-    let mut changes = schema.execute_stream(Request::new(
-        r#"subscription { rowChanged(table: "public.posts") { table operation primaryKey } }"#,
-    ));
+    let mut changes = schema.execute_stream(
+        Request::new(
+            r#"subscription { rowChanged(table: "public.posts") { table operation primaryKey } }"#,
+        )
+        .data(db),
+    );
     // The subscriber registers when the stream is first polled, so the events are sent meanwhile.
+    // Only the last one names a row that exists and is visible, so it is the only one delivered.
     let send = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        events
-            .send(RowChange {
-                table: "public.users".to_owned(),
-                operation: "INSERT".to_owned(),
-                primary_key: json!({ "id": 1 }),
-            })
-            .expect("a subscriber");
-        events
-            .send(RowChange {
-                table: "public.posts".to_owned(),
-                operation: "UPDATE".to_owned(),
-                primary_key: json!({ "id": 7 }),
-            })
-            .expect("a subscriber");
+        let change = |table: &str, operation: &str, id: i64| RowChange {
+            table: table.to_owned(),
+            operation: operation.to_owned(),
+            primary_key: json!({ "id": id }),
+        };
+        for event in [
+            change("public.users", "UPDATE", 1),
+            change("public.posts", "INSERT", 999_999),
+            change("public.posts", "DELETE", 1),
+            change("public.posts", "UPDATE", 1),
+        ] {
+            events.send(event).expect("a subscriber");
+        }
     };
     let (_, first) = tokio::join!(
         send,
@@ -138,6 +151,6 @@ async fn row_changes_plugin_streams_only_the_named_table() {
     assert!(first.errors.is_empty(), "{:?}", first.errors);
     assert_eq!(
         first.data.into_json().expect("json")["rowChanged"],
-        json!({ "table": "public.posts", "operation": "UPDATE", "primaryKey": { "id": 7 } })
+        json!({ "table": "public.posts", "operation": "UPDATE", "primaryKey": { "id": 1 } })
     );
 }

@@ -25,6 +25,7 @@ pub use inflection::ListInflection;
 pub use order_by::{UnindexedColumnsOrder, custom_sorts};
 pub use uploads::{ImageStore, ImageUploads};
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_graphql::dynamic::{
@@ -37,7 +38,7 @@ use rustgraphile_introspect::Resource;
 use rustgraphile_model::{Behavior, Model, ModelPlugin, Scalar};
 use rustgraphile_schema::filter::{FilterPlugin, Lowering, Operator, ValueType};
 use rustgraphile_schema::sql::Op;
-use rustgraphile_schema::{Plugin, RowChange};
+use rustgraphile_schema::{Database, Plugin, RowChange, change_is_visible};
 use tokio::sync::broadcast;
 
 /// Hides one table from the API by turning off its `select` behavior.
@@ -142,7 +143,9 @@ fn now_millis() -> i64 {
 
 /// Adds a `RowChangeEvent` type and a `rowChanged(table: String!)` subscription. It streams the
 /// changes of one table, `schema.table` as in `public.users`, from the channel that
-/// `SchemaOptions::subscriptions` sets up. Events carry primary keys only, not row data.
+/// `SchemaOptions::subscriptions` sets up. Events carry primary keys only, not row data. A change is
+/// sent only when the subscriber's role can see the row (see `change_is_visible`), so deletes are
+/// never sent: the row is gone by the time the event arrives.
 #[derive(Debug)]
 pub struct RowChanges;
 
@@ -168,28 +171,38 @@ impl Plugin for RowChanges {
                 SubscriptionFieldFuture::new(async move {
                     let table = ctx.args.try_get("table")?.string()?.to_owned();
                     let sender = ctx.data::<broadcast::Sender<RowChange>>()?;
+                    let db = ctx.data::<Arc<dyn Database>>()?.clone();
+                    let model = ctx.data::<Arc<Model>>()?.clone();
                     let events = sender.subscribe();
-                    let changes = stream::unfold(events, move |mut events| {
-                        let table = table.clone();
-                        async move {
-                            loop {
-                                match events.recv().await {
-                                    Ok(change) if change.table == table => {
-                                        let item = Value::from_json(serde_json::json!({
-                                            "table": change.table,
-                                            "operation": change.operation,
-                                            "primaryKey": change.primary_key,
-                                        }))
-                                        .map(FieldValue::value)
-                                        .map_err(|err| Error::new(err.to_string()));
-                                        return Some((item, events));
+                    let changes =
+                        stream::unfold((events, db, model), move |(mut events, db, model)| {
+                            let table = table.clone();
+                            async move {
+                                loop {
+                                    match events.recv().await {
+                                        Ok(change) if change.table == table => {
+                                            // A check that fails is treated as not visible, so the change is withheld.
+                                            if !change_is_visible(db.as_ref(), &model, &change)
+                                                .await
+                                                .unwrap_or(false)
+                                            {
+                                                continue;
+                                            }
+                                            let item = Value::from_json(serde_json::json!({
+                                                "table": change.table,
+                                                "operation": change.operation,
+                                                "primaryKey": change.primary_key,
+                                            }))
+                                            .map(FieldValue::value)
+                                            .map_err(|err| Error::new(err.to_string()));
+                                            return Some((item, (events, db, model)));
+                                        }
+                                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                                        Err(broadcast::error::RecvError::Closed) => return None,
                                     }
-                                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                                    Err(broadcast::error::RecvError::Closed) => return None,
                                 }
                             }
-                        }
-                    });
+                        });
                     Ok(changes)
                 })
             });

@@ -14,13 +14,16 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use async_graphql::Variables;
 use async_graphql::dynamic::Schema;
+use async_graphql::http::ALL_WEBSOCKET_PROTOCOLS;
 use async_graphql::parser::types::OperationType;
-use async_graphql_axum::{GraphQLRequest, GraphQLSubscription};
+use async_graphql::{Data, Variables};
+use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLWebSocket};
 use axum::body::{Body, to_bytes};
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, FromRequest, Request as HttpRequest, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -128,13 +131,10 @@ pub fn create_pool(url: &str, max_size: usize) -> Result<Pool, Box<dyn std::erro
 
 pub fn router(state: AppState) -> Router {
     let graphiql = state.graphiql;
-    // The WebSocket route has no database in its context, so queries and mutations sent over it
-    // fail before any SQL runs. Only subscriptions produce data there.
-    let subscriptions = GraphQLSubscription::new(state.schema.load_full().as_ref().clone());
     let mut app = Router::new()
         .route("/graphql", post(graphql))
         .route("/health", get(health))
-        .route_service("/graphql/ws", subscriptions);
+        .route("/graphql/ws", get(graphql_ws));
     if graphiql {
         app = app
             .route("/", get(graphiql_page))
@@ -378,7 +378,22 @@ async fn begin(
     claims: &Claims,
     statement_timeout_ms: Option<u64>,
 ) -> Result<(), tokio_postgres::Error> {
-    // Every setting is applied local to this transaction, in one round trip.
+    // One batch sends BEGIN and the settings together.
+    let settings = session_settings(role, claims, statement_timeout_ms);
+    let mut sql = String::from("BEGIN;");
+    if !settings.is_empty() {
+        sql.push(' ');
+        sql.push_str(&set_config_sql(&settings, true));
+    }
+    client.batch_execute(&sql).await
+}
+
+/// The settings a connection applies for `role`, the JWT `claims` and the statement timeout.
+fn session_settings(
+    role: Option<&str>,
+    claims: &Claims,
+    statement_timeout_ms: Option<u64>,
+) -> Vec<(String, String)> {
     let mut settings: Vec<(String, String)> = Vec::new();
     if let Some(role) = role {
         settings.push(("role".to_owned(), role.to_owned()));
@@ -404,28 +419,113 @@ async fn begin(
     if let Some(ms) = statement_timeout_ms {
         settings.push(("statement_timeout".to_owned(), format!("{ms}ms")));
     }
+    settings
+}
 
-    // One batch sends BEGIN and the settings together. Values are quoted as SQL literals, which is
-    // safe with standard_conforming_strings (the default), where only `'` needs doubling.
-    let mut sql = String::from("BEGIN;");
-    if !settings.is_empty() {
-        let calls: Vec<String> = settings
-            .iter()
-            .map(|(name, value)| {
-                format!(
-                    "set_config({}, {}, true)",
-                    quote_literal(name),
-                    quote_literal(value)
-                )
-            })
-            .collect();
-        sql.push_str(&format!(" SELECT {};", calls.join(", ")));
-    }
-    client.batch_execute(&sql).await
+/// One `set_config` call per setting, local to the current transaction when `local` is set. Values are
+/// quoted as SQL literals, which is safe with standard_conforming_strings (the default), where only `'`
+/// needs doubling.
+fn set_config_sql(settings: &[(String, String)], local: bool) -> String {
+    let calls: Vec<String> = settings
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "set_config({}, {}, {local})",
+                quote_literal(name),
+                quote_literal(value)
+            )
+        })
+        .collect();
+    format!("SELECT {};", calls.join(", "))
 }
 
 fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+/// The WebSocket route. A connection authenticates in its `connection_init` payload, since a browser
+/// cannot set headers on a WebSocket, and its subscriptions run as the connection's role.
+async fn graphql_ws(
+    State(state): State<Arc<AppState>>,
+    protocol: GraphQLProtocol,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let schema = state.schema.load_full().as_ref().clone();
+    upgrade
+        .protocols(ALL_WEBSOCKET_PROTOCOLS)
+        .on_upgrade(move |stream| {
+            GraphQLWebSocket::new(stream, schema, protocol)
+                .on_connection_init(move |payload| {
+                    let state = state.clone();
+                    async move { subscriber_data(&state, payload).await }
+                })
+                .serve()
+        })
+}
+
+/// Authenticates a WebSocket connection from its `connection_init` payload, and returns the data its
+/// subscriptions run with. The connection gets a database connection of its own, with the role and
+/// claims of its token set for the whole session, so row-level security applies to what it receives.
+pub async fn subscriber_data(
+    state: &AppState,
+    payload: serde_json::Value,
+) -> Result<Data, async_graphql::Error> {
+    let mut headers = HeaderMap::new();
+    let token = payload
+        .get("Authorization")
+        .or_else(|| payload.get("authorization"))
+        .and_then(serde_json::Value::as_str);
+    if let Some(token) = token {
+        let value = HeaderValue::from_str(token)
+            .map_err(|_| async_graphql::Error::new("invalid Authorization"))?;
+        headers.insert(AUTHORIZATION, value);
+    }
+    let claims = state
+        .jwt
+        .authenticate(&headers)
+        .await
+        .map_err(|err| async_graphql::Error::new(err.to_string()))?;
+    let role = match claims.get("role").and_then(|r| r.as_str()) {
+        Some(role) => Some(role.to_owned()),
+        None => state.default_role.clone(),
+    };
+    if let Some(allowed) = &state.allowed_roles {
+        let permitted = role
+            .as_deref()
+            .is_some_and(|r| allowed.iter().any(|a| a == r));
+        if !permitted {
+            return Err(async_graphql::Error::new("this role is not allowed"));
+        }
+    }
+    let connection = state.pool.get().await.map_err(|err| {
+        tracing::error!("pool error: {err}");
+        async_graphql::Error::new("database unavailable")
+    })?;
+    // Taken out of the pool: the session settings below stay with this connection, which closes
+    // when the WebSocket does, so they never reach another request.
+    let client = Object::take(connection);
+    let settings = session_settings(role.as_deref(), &claims, state.statement_timeout_ms);
+    if !settings.is_empty() {
+        client
+            .batch_execute(&set_config_sql(&settings, false))
+            .await
+            .map_err(|err| {
+                tracing::error!("could not set the subscription session: {err}");
+                async_graphql::Error::new("internal error")
+            })?;
+    }
+    let mut data = Data::default();
+    data.insert(Arc::new(SubscriberConnection(client)) as Arc<dyn Database>);
+    Ok(data)
+}
+
+/// A connection of one WebSocket, taken out of the pool, with its session settings applied.
+struct SubscriberConnection(deadpool_postgres::ClientWrapper);
+
+impl Database for SubscriberConnection {
+    fn client(&self) -> &tokio_postgres::Client {
+        &self.0
+    }
 }
 
 async fn health() -> &'static str {

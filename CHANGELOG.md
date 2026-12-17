@@ -3,6 +3,17 @@
 All notable changes to Rustgraphile are listed here. The project follows [semantic versioning](https://semver.org/)
 from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog describes.
 
+## Unreleased
+
+- **Fixed:** a bulk `Replace` (`onConflict: Replace`) no longer resets the columns that an item leaves out. The row
+  keeps its existing value, as the `fancy-mutations` plugin does. Two items with the same primary key in one `Replace`
+  request are an error.
+- **Added:** `last` and `before` on computed set-returning and set-returning function connections, as on the other connections.
+- **Changed:** WebSocket subscriptions authenticate. `/graphql/ws` reads the bearer token from the `connection_init`
+  payload (`Authorization`) and applies the token's role and claims to its own database connection, so a token with
+  no role or a role outside `--allowed-roles` is refused. `change_is_visible` checks each change under that role, and
+  the `RowChanges` example plugin sends only visible rows. It no longer sends deletes, since the row is gone.
+
 ## 0.2.0
 
 - **Added:** the `postgis` plugin, as `@graphile/postgis` does for PostGraphile v4. `geometry` and `geography` columns

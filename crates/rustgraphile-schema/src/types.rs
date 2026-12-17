@@ -649,6 +649,7 @@ fn object_specs(
             && let Some(target) = model.resource(&function.schema, table)
         {
             arguments.extend(selection::page_arguments(None));
+            arguments.extend(selection::backward_arguments());
             arguments.extend(filter_argument(model, target, filters));
         }
         specs.push(FieldSpec {

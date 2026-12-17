@@ -144,8 +144,8 @@ pub(super) fn primary_key(resource: &ModelResource) -> Option<Vec<String>> {
 }
 
 /// Plans a bulk insert of `items`, each a list of assignments. A column that an item leaves out takes
-/// its default. The result is `{ affected, items }`, read through the `affected` and `items` fields of
-/// `selection`.
+/// its default, except under `Replace`, where the row keeps its existing value. The result is
+/// `{ affected, items }`, read through the `affected` and `items` fields of `selection`.
 pub fn plan_bulk_create(
     model: &Model,
     schema: &str,
@@ -172,51 +172,162 @@ pub fn plan_bulk_create(
                 "each item of a bulk create needs at least one field".to_owned(),
             ));
         }
-        let mut rows = Vec::new();
-        for item in items {
-            let mut values = Vec::new();
-            for column in &columns {
-                match item.iter().find(|a| &a.column == column) {
-                    Some(assignment) => values.push(value_sql(&mut planner, assignment)),
-                    None => values.push("DEFAULT".to_owned()),
-                }
-            }
-            rows.push(format!("({})", values.join(", ")));
-        }
-        let conflict_sql = match conflict {
-            ConflictBehavior::Error => String::new(),
-            ConflictBehavior::DoNothing | ConflictBehavior::Replace => {
-                let key = primary_key(resource).ok_or_else(|| {
-                    PlanError::InvalidFilter(format!(
-                        "`{table}` needs a primary key for onConflict"
-                    ))
-                })?;
-                let target: Vec<String> = key.iter().map(|c| quote(c)).collect();
-                let updates: Vec<String> = columns
-                    .iter()
-                    .filter(|c| !key.contains(c))
-                    .map(|c| format!("{0} = EXCLUDED.{0}", quote(c)))
-                    .collect();
-                if conflict == ConflictBehavior::Replace && !updates.is_empty() {
-                    format!(
-                        " ON CONFLICT ({}) DO UPDATE SET {}",
-                        target.join(", "),
-                        updates.join(", ")
-                    )
-                } else {
-                    format!(" ON CONFLICT ({}) DO NOTHING", target.join(", "))
-                }
-            }
-        };
-        let column_list: Vec<String> = columns.iter().map(|c| quote(c)).collect();
-        Some(format!(
-            "INSERT INTO {} ({}) VALUES {}{conflict_sql} RETURNING *",
-            table_ref(resource),
-            column_list.join(", "),
-            rows.join(", ")
-        ))
+        Some(bulk_insert_ctes(
+            &mut planner,
+            resource,
+            table,
+            items,
+            &columns,
+            conflict,
+        )?)
     };
-    bulk_result(planner, resource, write, selection)
+    bulk_result_ctes(planner, resource, write, selection)
+}
+
+/// The CTEs of a bulk insert, ending with `m` as the rows written. Under `Replace` an item that leaves a
+/// column out must keep the row's value, but `DEFAULT` would overwrite it, so such items are split into
+/// one INSERT per set of provided columns.
+fn bulk_insert_ctes(
+    planner: &mut Planner<'_>,
+    resource: &ModelResource,
+    table: &str,
+    items: &[Vec<Assignment>],
+    columns: &[String],
+    conflict: ConflictBehavior,
+) -> Result<String, PlanError> {
+    if conflict == ConflictBehavior::Replace
+        && let Some(key) = primary_key(resource)
+    {
+        let keys: Vec<Vec<&Assignment>> = items
+            .iter()
+            .filter_map(|item| {
+                key.iter()
+                    .map(|c| item.iter().find(|a| &a.column == c))
+                    .collect()
+            })
+            .collect();
+        for (index, item_key) in keys.iter().enumerate() {
+            if keys[..index].contains(item_key) {
+                return Err(PlanError::InvalidFilter(format!(
+                    "`{table}` has two items with the same primary key"
+                )));
+            }
+        }
+    }
+    let mut inserts = Vec::new();
+    for (group_columns, rows) in insert_groups(items, columns, conflict) {
+        inserts.push(insert_sql(
+            planner,
+            resource,
+            table,
+            &group_columns,
+            &rows,
+            conflict,
+        )?);
+    }
+    if let [insert] = inserts.as_slice() {
+        return Ok(format!("m AS ({insert})"));
+    }
+    let names: Vec<String> = (0..inserts.len()).map(|i| format!("g{i}")).collect();
+    let mut ctes: Vec<String> = names
+        .iter()
+        .zip(&inserts)
+        .map(|(name, insert)| format!("{name} AS ({insert})"))
+        .collect();
+    let union: Vec<String> = names
+        .iter()
+        .map(|name| format!("SELECT * FROM {name}"))
+        .collect();
+    ctes.push(format!("m AS ({})", union.join(" UNION ALL ")));
+    Ok(ctes.join(", "))
+}
+
+/// The rows of each INSERT in a bulk create, with the columns it names. Every item shares the batch's
+/// columns, except under `Replace`, where items are grouped by the columns they provide. An item with no
+/// fields is kept on its own.
+fn insert_groups<'a>(
+    items: &'a [Vec<Assignment>],
+    columns: &[String],
+    conflict: ConflictBehavior,
+) -> Vec<(Vec<String>, Vec<&'a [Assignment]>)> {
+    if conflict != ConflictBehavior::Replace {
+        return vec![(columns.to_vec(), items.iter().map(Vec::as_slice).collect())];
+    }
+    let mut groups: Vec<(Vec<String>, Vec<&'a [Assignment]>)> = Vec::new();
+    for item in items {
+        let item_columns: Vec<String> = columns
+            .iter()
+            .filter(|c| item.iter().any(|a| &a.column == *c))
+            .cloned()
+            .collect();
+        match groups
+            .iter_mut()
+            .find(|(names, _)| !names.is_empty() && *names == item_columns)
+        {
+            Some((_, rows)) => rows.push(item.as_slice()),
+            None => groups.push((item_columns, vec![item.as_slice()])),
+        }
+    }
+    groups
+}
+
+/// One INSERT of a bulk create over `columns`. A row that leaves a column out gets its default. With no
+/// columns the single row is a `DEFAULT VALUES` insert.
+fn insert_sql(
+    planner: &mut Planner<'_>,
+    resource: &ModelResource,
+    table: &str,
+    columns: &[String],
+    rows: &[&[Assignment]],
+    conflict: ConflictBehavior,
+) -> Result<String, PlanError> {
+    let conflict_sql = match conflict {
+        ConflictBehavior::Error => String::new(),
+        ConflictBehavior::DoNothing | ConflictBehavior::Replace => {
+            let key = primary_key(resource).ok_or_else(|| {
+                PlanError::InvalidFilter(format!("`{table}` needs a primary key for onConflict"))
+            })?;
+            let target: Vec<String> = key.iter().map(|c| quote(c)).collect();
+            let updates: Vec<String> = columns
+                .iter()
+                .filter(|c| !key.contains(c))
+                .map(|c| format!("{0} = EXCLUDED.{0}", quote(c)))
+                .collect();
+            if conflict == ConflictBehavior::Replace && !updates.is_empty() {
+                format!(
+                    " ON CONFLICT ({}) DO UPDATE SET {}",
+                    target.join(", "),
+                    updates.join(", ")
+                )
+            } else {
+                format!(" ON CONFLICT ({}) DO NOTHING", target.join(", "))
+            }
+        }
+    };
+    if columns.is_empty() {
+        return Ok(format!(
+            "INSERT INTO {} DEFAULT VALUES{conflict_sql} RETURNING *",
+            table_ref(resource)
+        ));
+    }
+    let mut value_rows = Vec::with_capacity(rows.len());
+    for item in rows {
+        let mut values = Vec::with_capacity(columns.len());
+        for column in columns {
+            match item.iter().find(|a| &a.column == column) {
+                Some(assignment) => values.push(value_sql(planner, assignment)),
+                None => values.push("DEFAULT".to_owned()),
+            }
+        }
+        value_rows.push(format!("({})", values.join(", ")));
+    }
+    let column_list: Vec<String> = columns.iter().map(|c| quote(c)).collect();
+    Ok(format!(
+        "INSERT INTO {} ({}) VALUES {}{conflict_sql} RETURNING *",
+        table_ref(resource),
+        column_list.join(", "),
+        value_rows.join(", ")
+    ))
 }
 
 /// Plans an update of every row that `filter` matches, setting the `patch` assignments. The result is
@@ -340,9 +451,24 @@ pub fn plan_delete_children(
 /// The `{ affected, items }` result of a bulk write. `write` is the data-modifying statement, or `None`
 /// for an empty list of rows.
 pub(super) fn bulk_result(
-    mut planner: Planner<'_>,
+    planner: Planner<'_>,
     resource: &ModelResource,
     write: Option<String>,
+    selection: &[Selection],
+) -> Result<Query, PlanError> {
+    bulk_result_ctes(
+        planner,
+        resource,
+        write.map(|write| format!("m AS ({write})")),
+        selection,
+    )
+}
+
+/// Like [`bulk_result`], but `ctes` is the list of CTEs that ends with `m`, the rows written.
+fn bulk_result_ctes(
+    mut planner: Planner<'_>,
+    resource: &ModelResource,
+    ctes: Option<String>,
     selection: &[Selection],
 ) -> Result<Query, PlanError> {
     let row = planner.alias();
@@ -352,7 +478,7 @@ pub(super) fn bulk_result(
         .map_or(&[], |c| c.children.as_slice());
     let mut object = String::new();
     planner.object(resource, &row, items_children, &mut object)?;
-    let (affected, items) = match &write {
+    let (affected, items) = match &ctes {
         Some(_) => (
             "(SELECT count(*) FROM m)".to_owned(),
             format!("coalesce((SELECT json_agg({object}) FROM m AS {row}), '[]'::json)"),
@@ -380,8 +506,8 @@ pub(super) fn bulk_result(
         "SELECT json_build_object({}) AS \"result\"",
         pairs.join(", ")
     );
-    let sql = match write {
-        Some(write) => format!("WITH m AS ({write}) {select}"),
+    let sql = match ctes {
+        Some(ctes) => format!("WITH {ctes} {select}"),
         None => select,
     };
     Ok(planner.finish(sql))

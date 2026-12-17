@@ -76,11 +76,12 @@ pagination after the switch.
 
 ## 6. Subscriptions
 
-With `--subscriptions`, row triggers feed a change channel. The events carry primary keys only and are not
-filtered by row-level security. Rustgraphile does not generate `<type>Changed` fields, so PostGraphile's subscription
+With `--subscriptions`, row triggers feed a change channel. The events carry primary keys only. A WebSocket at
+`/graphql/ws` authenticates in its `connection_init` payload (`Authorization`, as the GraphiQL page sends it), and its
+subscriptions run as the token's role. A plugin that checks each change with `change_is_visible` sends only rows that
+role can see, so `RowChanges` never sends deletes. Rustgraphile does not generate `<type>Changed` fields, so PostGraphile's subscription
 fields need a plugin, as in `examples/custom-plugin` (`rowChanged`). A client that relies on PostGraphile's subscription
-payloads needs to fetch the rows after receiving an event, and the subscription must not be used to
-reveal rows a role cannot read.
+payloads needs to fetch the rows after receiving an event.
 
 ## 7. Permissions and roles
 

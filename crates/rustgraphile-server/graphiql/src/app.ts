@@ -1017,13 +1017,23 @@ let liveSocket: WebSocket | null = null;
 /* Streams a subscription over graphql-transport-ws, appending each event to the results. */
 function runSubscription(query: string, variables: Record<string, unknown>, operationName: string | undefined) {
   stopSubscription();
+  // A browser cannot set headers on a WebSocket, so the Headers panel goes in the connection_init
+  // payload, where the server reads Authorization.
+  let initPayload: Record<string, unknown>;
+  try {
+    syncSessionHeader();
+    initPayload = parseJsonObject($("headers").value || "{}", "Headers");
+  } catch (err) {
+    setStatus((err as Error).message);
+    return;
+  }
   const results = $("results");
   results.textContent = "Subscribing…\n";
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(scheme + "//" + location.host + "/graphql/ws", "graphql-transport-ws");
   liveSocket = socket;
   setStatus("live (Esc to stop)");
-  socket.addEventListener("open", () => socket.send(JSON.stringify({ type: "connection_init" })));
+  socket.addEventListener("open", () => socket.send(JSON.stringify({ type: "connection_init", payload: initPayload })));
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
     if (message.type === "connection_ack") {

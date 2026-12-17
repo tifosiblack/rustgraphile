@@ -74,6 +74,52 @@ async fn negative_last_is_rejected() {
 }
 
 #[tokio::test]
+async fn set_returning_connections_page_from_the_end_too() {
+    let all = run(r#"{ allUsers(first: 1) { nodes { recentPosts { nodes { rowId } } } } }"#).await;
+    let recent = row_ids(&all["allUsers"]["nodes"][0]["recentPosts"]["nodes"]);
+    assert!(recent.len() >= 2, "{recent:?}");
+
+    let last =
+        run(r#"{ allUsers(first: 1) { nodes { recentPosts(last: 1) { nodes { rowId } } } } }"#)
+            .await;
+    assert_eq!(
+        row_ids(&last["allUsers"]["nodes"][0]["recentPosts"]["nodes"]),
+        recent[recent.len() - 1..]
+    );
+
+    let before = run(
+        r#"{ allUsers(first: 1) { nodes { recentPosts(before: "offset:1", last: 5) { nodes { rowId } } } } }"#,
+    )
+    .await;
+    assert_eq!(
+        row_ids(&before["allUsers"]["nodes"][0]["recentPosts"]["nodes"]),
+        recent[..1]
+    );
+}
+
+#[tokio::test]
+async fn function_connections_page_from_the_end() {
+    let all = run(r#"{ searchPosts(term: "a") { nodes { rowId } } }"#).await;
+    let found = row_ids(&all["searchPosts"]["nodes"]);
+    assert!(!found.is_empty(), "{found:?}");
+
+    let last = run(r#"{ searchPosts(term: "a", last: 1) { nodes { rowId } } }"#).await;
+    assert_eq!(
+        row_ids(&last["searchPosts"]["nodes"]),
+        found[found.len() - 1..]
+    );
+
+    let intro = introspect_schemas(&["public"]).await;
+    let model = Arc::new(build(&intro, &V5Inflector).expect("model"));
+    let schema = build_schema(model, &SchemaOptions::default()).expect("schema");
+    let db: Arc<dyn Database> = Arc::new(TestDb(client().await));
+    let response = schema
+        .execute(Request::new(r#"{ searchPosts(term: "a", last: -1) { totalCount } }"#).data(db))
+        .await;
+    assert_eq!(response.errors[0].message, "`last` must not be negative");
+}
+
+#[tokio::test]
 async fn page_info_reads_past_the_page_without_keeping_the_extra_row() {
     let all = run("{ allUsers { nodes { rowId } edges { cursor } } }").await;
     let ids = row_ids(&all["allUsers"]["nodes"]);

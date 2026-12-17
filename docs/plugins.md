@@ -626,7 +626,7 @@ database:
 | `ListInflection` | model | a naming scheme: `userList`, `Post.author`, `User.postsAsAuthor`, `userByNodeId` |
 | `ServerVersion` | schema | a root field |
 | `Heartbeat` | schema | a new type and a subscription |
-| `RowChanges` | schema | streaming one table's row changes as `rowChanged(table:)` |
+| `RowChanges` | schema | streaming one table's row changes as `rowChanged(table:)`, only for rows the subscriber's role can see |
 | `ImageUploads`, `ImageStore` | schema, upload store | an upload store that accepts images only, checked by their bytes, and writes them to a directory under a content hash |
 | `DifferentFrom` | filter | an operator, written by hand |
 | `regex_filter`, `divisible_by_filter` | filter | SQL-template operators with `SqlFilterPlugin` |

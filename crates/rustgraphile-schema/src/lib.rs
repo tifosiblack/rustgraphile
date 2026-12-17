@@ -29,7 +29,7 @@ pub use uploads::{StoreFuture, UploadStore, UploadedFile};
 
 pub use order::{CustomOrderBy, OrderByPlugin, OrderValue};
 pub use sdl::types_from_sdl;
-pub use subscriptions::RowChange;
+pub use subscriptions::{RowChange, change_is_visible};
 
 /// The crates a plugin is written against, re-exported so that a plugin crate uses the same versions.
 pub use async_graphql;
@@ -408,6 +408,8 @@ pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema
     }
     if let Some(events) = &options.subscriptions {
         builder = builder.data(events.clone());
+        // Subscription resolvers read the model to check each change with `change_is_visible`.
+        builder = builder.data(model.clone());
     }
     if subscription_name.is_some() {
         let mut subscription = Subscription::new("Subscription");

@@ -579,6 +579,69 @@ async fn replace_deletes_nested_children_missing_from_the_payload() {
 }
 
 #[tokio::test]
+async fn replace_keeps_the_columns_an_item_leaves_out() {
+    let options = SchemaOptions {
+        bulk_mutations: true,
+        ..SchemaOptions::default()
+    };
+    let env = begin_with(&options).await;
+    let created = run(
+        &env,
+        r#"mutation {
+            createUsers(input: { items: [
+                { username: "left", email: "left@example.com", tags: ["a"] },
+                { username: "kept", email: "kept@example.com", tags: ["a"] }
+            ] }) { items { rowId } }
+        }"#,
+    )
+    .await;
+    let rows = created["createUsers"]["items"].as_array().expect("items");
+    let (left, kept) = (rows[0]["rowId"].as_i64(), rows[1]["rowId"].as_i64());
+    let (left, kept) = (left.expect("left"), kept.expect("kept"));
+
+    // The second item leaves `tags` out, so its row must keep `["a"]`.
+    let replaced = run(
+        &env,
+        &format!(
+            r#"mutation {{
+                createUsers(input: {{ onConflict: Replace, items: [
+                    {{ rowId: {left}, username: "left", email: "left@example.com", tags: ["b"] }},
+                    {{ rowId: {kept}, username: "kept2", email: "kept@example.com" }}
+                ] }}) {{ items {{ rowId username tags }} }}
+            }}"#
+        ),
+    )
+    .await;
+    let rows = replaced["createUsers"]["items"].as_array().expect("items");
+    let kept_row = rows.iter().find(|r| r["rowId"] == kept).expect("kept row");
+    assert_eq!(kept_row["username"], "kept2");
+    assert_eq!(kept_row["tags"], json!(["a"]));
+    let left_row = rows.iter().find(|r| r["rowId"] == left).expect("left row");
+    assert_eq!(left_row["tags"], json!(["b"]));
+    end(&env).await;
+}
+
+#[tokio::test]
+async fn replace_rejects_two_items_with_the_same_key() {
+    let options = SchemaOptions {
+        bulk_mutations: true,
+        ..SchemaOptions::default()
+    };
+    let env = begin_with(&options).await;
+    let response = execute(
+        &env,
+        r#"mutation {
+            createCatalogItems(input: { onConflict: Replace, items: [
+                { rowId: 1, address: "10.1.1.1" }, { rowId: 1 }
+            ] }) { affected }
+        }"#,
+    )
+    .await;
+    assert!(!response.errors.is_empty());
+    end(&env).await;
+}
+
+#[tokio::test]
 async fn mutation_payload_query_field_sees_the_written_row() {
     let intro = introspect_schemas(&["public"]).await;
     let model = Arc::new(build(&intro, &V5Inflector).expect("model"));
