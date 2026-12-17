@@ -96,6 +96,12 @@ The documentation site is generated from this README and `docs/*.md`:
 cd website && npm install && npm run build   # writes website/dist, fails on broken internal links
 ```
 
+## GitHub Pages
+
+The documentation is also available at [https://tifosiblack.github.io/rustgraphile/](https://tifosiblack.github.io/rustgraphile/)
+
+The site is automatically built and deployed using GitHub Actions from the root directory.
+
 ## Contributing
 
 Bug reports, feature requests and pull requests are welcome. Read
