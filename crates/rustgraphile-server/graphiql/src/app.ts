@@ -22,7 +22,7 @@ import {
   type Problem,
   type Suggestion,
 } from "./engine.ts";
-import { argumentKey, buildDocument, enumArgument, hasChildren, listItems, scanFields, toggleSelection } from "./tree.ts";
+import { argumentKey, buildDocument, enumArgument, hasChildren, listItems, listLiteral, objectFields, objectLiteral, scanFields, toggleSelection } from "./tree.ts";
 import {
   applySessionToken,
   liveToken,
@@ -275,7 +275,7 @@ function treeNode(kind: OperationKind, field: Field, key: string, depth: number)
   wrapper.appendChild(row);
 
   if (expandable && expanded.has(key)) {
-    if (field.args && field.args.length) wrapper.appendChild(argumentRows(key, field.args, depth + 1));
+    if (field.args && field.args.length) wrapper.appendChild(argumentsBranch(key, field.args, depth + 1));
     const children = selectableFields(types, returns).sort((a, b) => a.name.localeCompare(b.name));
     for (const child of children) {
       wrapper.appendChild(treeNode(kind, child, key + "/" + child.name, depth + 1));
@@ -284,8 +284,35 @@ function treeNode(kind: OperationKind, field: Field, key: string, depth: number)
   return wrapper;
 }
 
+/** Open state of a field's arguments branch, by field key. Unset, it is open when one of the arguments holds a value. */
+const argumentsOpen = new Map<string, boolean>();
+
+/** The arguments of an expanded field, under one branch that opens and closes, so the tree shows fewer rows. */
+function argumentsBranch(key: string, args: InputValue[], depth: number): HTMLDivElement {
+  const wrapper = document.createElement("div");
+  const hasValue = args.some((arg) => argValues.has(argumentKey(key, arg.name)));
+  const open = argumentsOpen.get(key) ?? hasValue;
+  const row = document.createElement("div");
+  row.className = "field node arguments-branch";
+  row.style.paddingLeft = depth * 14 + 4 + "px";
+  const chevron = document.createElement("span");
+  chevron.className = "chev";
+  chevron.textContent = open ? "▾" : "▸";
+  const label = document.createElement("span");
+  label.className = "label";
+  label.textContent = "Arguments (" + args.length + ")";
+  row.append(chevron, label);
+  row.addEventListener("click", () => {
+    argumentsOpen.set(key, !open);
+    renderExplorer();
+  });
+  wrapper.append(row);
+  if (open) wrapper.append(argumentRows(key, args, depth + 1));
+  return wrapper;
+}
+
 /**
- * The arguments of an expanded field, one value box each, shown apart from the selectable fields.
+ * The arguments of an expanded field, one value editor each, shown apart from the selectable fields.
  * A value entered here is written into the operation as `name: value`, and checks its field.
  */
 function argumentRows(key: string, args: InputValue[], depth: number): HTMLDivElement {
@@ -293,30 +320,121 @@ function argumentRows(key: string, args: InputValue[], depth: number): HTMLDivEl
   block.className = "arguments";
   block.style.paddingLeft = depth * 14 + 4 + "px";
   for (const arg of args) {
-    const row = document.createElement("div");
-    row.className = "argument";
-    row.title = arg.description || "";
-    const name = document.createElement("span");
-    name.className = "arg-name";
-    name.textContent = arg.name;
-    const type = document.createElement("span");
-    type.className = "type";
-    type.textContent = typeString(arg.type);
-    const enumType = enumArgument(types, arg);
-    row.append(name, type, enumType ? enumControl(key, arg.name, enumType) : valueInput(key, arg));
-    block.append(row);
+    block.append(argumentRow(arg, argValues.get(argumentKey(key, arg.name)) ?? "", (value) => setArgument(key, arg.name, value), argumentKey(key, arg.name), false));
   }
   return block;
 }
 
-/** The text box for an argument value: a literal, or a `$variable`. */
-function valueInput(key: string, arg: InputValue): HTMLInputElement {
+/** One argument or input field: its name, its type, and the editor for its value. `path` keys its open state; `collapsible` marks a nested input. */
+function argumentRow(arg: InputValue, text: string, onChange: (text: string) => void, path: string, collapsible: boolean): HTMLDivElement {
+  const row = document.createElement("div");
+  row.className = "argument";
+  row.title = arg.description || "";
+  const name = document.createElement("span");
+  name.className = "arg-name";
+  name.textContent = arg.name;
+  const type = document.createElement("span");
+  type.className = "type";
+  type.textContent = typeString(arg.type);
+  row.append(name, type, valueEditor(arg, text, onChange, path, collapsible));
+  return row;
+}
+
+/** The editor for a value of the argument's type: a select for an enum, the fields of an input object, a text box otherwise. */
+function valueEditor(arg: InputValue, text: string, onChange: (text: string) => void, path: string, collapsible: boolean): HTMLElement {
+  const enumType = enumArgument(types, arg);
+  if (enumType) return enumControl(text, arg.name, enumType, onChange);
+  const named = namedType(arg.type);
+  if (named && types.get(named)?.kind === "INPUT_OBJECT") return inputEditor(arg, text, onChange, path, collapsible);
+  return valueInput(arg, text, onChange);
+}
+
+/** Open state of nested input objects and lists, by path. Unset, a nested one is open when it holds a value. */
+const inputOpen = new Map<string, boolean>();
+
+/**
+ * An input object, or a list of them, expanded into one row per field or per item. The box on top takes the whole
+ * value, a literal or a `$name`; the rows show only when the text is a literal of that shape. A nested input is
+ * collapsed unless it holds a value, so a recursive input type (a filter with `and: [Filter!]`) is not expanded
+ * until the user opens it.
+ */
+function inputEditor(arg: InputValue, text: string, onChange: (text: string) => void, path: string, collapsible: boolean): HTMLDivElement {
+  const block = document.createElement("div");
+  block.className = "input-value";
+  block.append(valueInput(arg, text, onChange));
+  // A lone `$name` is a variable, not a value to expand: its rows start empty, and editing one replaces the variable.
+  const trimmed = /^\$[_A-Za-z][_0-9A-Za-z]*$/.test(text.trim()) ? "" : text.trim();
+  const listRef = arg.type.kind === "NON_NULL" && arg.type.ofType ? arg.type.ofType : arg.type;
+  const isList = listRef.kind === "LIST";
+  const itemType = isList ? listRef.ofType : null;
+  const literal = trimmed === "" || trimmed.startsWith("[") || trimmed.startsWith("{");
+  const items = isList && literal ? listItems(trimmed) : [];
+  const fields = isList ? null : objectFields(trimmed);
+  if (isList ? !itemType || !literal : !fields) return block;
+  const hasValue = isList ? items.length > 0 : (fields?.size ?? 0) > 0;
+
+  const open = !collapsible || (inputOpen.get(path) ?? hasValue);
+  if (collapsible) {
+    block.append(
+      actionButton(`${open ? "▾" : "▸"} ${isList ? "Items" : "Fields"}`, () => {
+        inputOpen.set(path, !open);
+        renderExplorer();
+      }),
+    );
+  }
+  if (!open) return block;
+
+  const rows = document.createElement("div");
+  rows.className = "arguments";
+  block.append(rows);
+  if (isList && itemType) {
+    items.forEach((item, i) => {
+      const entry = document.createElement("div");
+      entry.className = "list-item";
+      entry.append(
+        valueEditor({ ...arg, type: itemType }, item, (value) => {
+          const next = [...items];
+          next[i] = value;
+          onChange(listLiteral(next));
+        }, `${path}[${i}]`, false),
+        actionButton("Remove item", () => onChange(listLiteral(items.filter((_, j) => j !== i)))),
+      );
+      rows.append(entry);
+    });
+    rows.append(actionButton("+ Add item", () => onChange(listLiteral([...items, "{}"]))));
+  } else if (fields) {
+    const inputFields = types.get(namedType(arg.type) ?? "")?.inputFields || [];
+    for (const field of inputFields) {
+      rows.append(
+        argumentRow(field, fields.get(field.name) ?? "", (value) => {
+          const next = new Map(fields);
+          if (value) next.set(field.name, value);
+          else next.delete(field.name);
+          onChange(objectLiteral(next));
+        }, `${path}/${field.name}`, true),
+      );
+    }
+  }
+  return block;
+}
+
+function actionButton(label: string, onClick: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "arg-action";
+  button.textContent = label;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+/** The text box for a value: a literal, or a `$variable`. */
+function valueInput(arg: InputValue, text: string, onChange: (text: string) => void): HTMLInputElement {
   const value = document.createElement("input");
   value.className = "arg-value";
   value.placeholder = arg.defaultValue ? "= " + arg.defaultValue : "value or $name";
-  value.value = argValues.get(argumentKey(key, arg.name)) ?? "";
+  value.value = text;
   value.setAttribute("aria-label", "Value of " + arg.name);
-  value.addEventListener("change", () => setArgument(key, arg.name, value.value.trim()));
+  value.addEventListener("change", () => onChange(value.value.trim()));
   return value;
 }
 
@@ -324,13 +442,17 @@ function valueInput(key: string, arg: InputValue): HTMLInputElement {
  * A select for an enum argument, or a multiple select for a list of enums. A current value that is
  * not one of the enum's values (such as a `$variable`) is listed too, so it stays visible.
  */
-function enumControl(key: string, name: string, info: { values: string[]; multiple: boolean }): HTMLSelectElement {
+function enumControl(
+  text: string,
+  name: string,
+  info: { values: string[]; multiple: boolean },
+  onChange: (text: string) => void,
+): HTMLSelectElement {
   const select = document.createElement("select");
   select.className = "arg-value";
   select.multiple = info.multiple;
   select.setAttribute("aria-label", "Value of " + name);
-  const current = argValues.get(argumentKey(key, name)) ?? "";
-  const chosen = info.multiple ? listItems(current) : listItems(current).slice(0, 1);
+  const chosen = info.multiple ? listItems(text) : listItems(text).slice(0, 1);
   if (!info.multiple) select.add(new Option("(none)", ""));
   const options = [...info.values, ...chosen.filter((item) => !info.values.includes(item))];
   for (const item of options) {
@@ -341,8 +463,7 @@ function enumControl(key: string, name: string, info: { values: string[]; multip
   if (info.multiple) select.size = Math.min(4, options.length);
   select.addEventListener("change", () => {
     const picked = [...select.selectedOptions].map((option) => option.value).filter(Boolean);
-    const value = info.multiple ? (picked.length ? "[" + picked.join(", ") + "]" : "") : (picked[0] ?? "");
-    setArgument(key, name, value);
+    onChange(info.multiple ? (picked.length ? "[" + picked.join(", ") + "]" : "") : (picked[0] ?? ""));
   });
   return select;
 }

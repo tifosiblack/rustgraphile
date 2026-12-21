@@ -33,7 +33,7 @@ export function scanFields(
     const innermost = frames[frames.length - 1];
     if (tok.t === "punct" && (tok.v === "(" || tok.v === ")")) {
       if (tok.v === "(" && depth === 0 && lastField && lastField.index === i - 1) {
-        for (const [name, value] of readArguments(text, tok.at)) values.set(argumentKey(lastField.key, name), value);
+        for (const [name, value] of readPairs(text, tok.at)) values.set(argumentKey(lastField.key, name), value);
       }
       depth += tok.v === "(" ? 1 : -1;
       continue;
@@ -65,10 +65,10 @@ export function scanFields(
 }
 
 /**
- * The top-level `name: value` pairs of the argument list whose `(` is at `open`, each value as
- * written (trimmed). Nested lists and objects stay whole; strings may contain commas and parentheses.
+ * The top-level `name: value` pairs of the argument list whose `(` or input object whose `{` is at
+ * `open`, each value as written (trimmed). Nested lists and objects stay whole; strings may contain commas and parentheses.
  */
-function readArguments(text: string, open: number): Map<string, string> {
+function readPairs(text: string, open: number): Map<string, string> {
   const values = new Map<string, string>();
   let depth = 0;
   let name: string | null = null;
@@ -179,11 +179,47 @@ export function enumArgument(types: TypeMap, arg: InputValue): { values: string[
   return { values: (type.enumValues || []).map((value) => value.name), multiple };
 }
 
-/** The items of a list literal such as `[A, B]`, or the single item of a plain value. */
+/** The items of a list literal such as `[A, B]`, or the single item of a plain value. Items may be objects. */
 export function listItems(value: string): string[] {
   const trimmed = value.trim();
   const inner = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
-  return inner.split(",").map((item) => item.trim()).filter(Boolean);
+  const items: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '"') {
+      i = skipString(inner, i);
+    } else if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+    } else if (ch === "," && depth === 0) {
+      items.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  items.push(inner.slice(start));
+  return items.map((item) => item.trim()).filter(Boolean);
+}
+
+/** The fields of an input object literal such as `{ a: 1, b: "x" }`, each value as written. Empty text has none; null when not an object. */
+export function objectFields(value: string): Map<string, string> | null {
+  const trimmed = value.trim();
+  if (trimmed === "") return new Map();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  return readPairs(trimmed, 0);
+}
+
+/** An input object literal from its fields; fields with an empty value are left out. */
+export function objectLiteral(fields: Map<string, string>): string {
+  const pairs = [...fields].filter(([, value]) => value).map(([name, value]) => `${name}: ${value}`);
+  return "{" + pairs.join(", ") + "}";
+}
+
+/** A list literal from its items; items with an empty value are left out. */
+export function listLiteral(items: string[]): string {
+  return "[" + items.filter(Boolean).join(", ") + "]";
 }
 
 function childKeys(selected: Iterable<string>, key: string): string[] {
@@ -215,9 +251,7 @@ function fieldText(
   const args = (field.args || []).flatMap((arg) => {
     const value = argValues.get(argumentKey(key, arg.name));
     if (value) {
-      // A plain `$name` value declares that variable, typed as the argument.
-      const variable = /^\$([_A-Za-z][_A-Za-z0-9]*)$/.exec(value);
-      if (variable && !variables.has(variable[1])) variables.set(variable[1], typeString(arg.type));
+      declareVariables(types, value, arg.type, variables);
       return [`${arg.name}: ${value}`];
     }
     if (!isRequired(arg)) return [];
@@ -235,6 +269,28 @@ function fieldText(
   }
   if (children.length === 0) return head;
   return `${head} {\n${children.join("\n")}\n${pad}}`;
+}
+
+/**
+ * Declares the `$name` variables of an argument value, each typed by the input position it fills: the argument
+ * itself, a list item, or an input object field. The first declaration of a name wins.
+ */
+function declareVariables(types: TypeMap, value: string, ref: TypeRef, variables: Map<string, string>) {
+  const variable = /^\$([_A-Za-z][_A-Za-z0-9]*)$/.exec(value);
+  if (variable) {
+    if (!variables.has(variable[1])) variables.set(variable[1], typeString(ref));
+    return;
+  }
+  const bare = ref.kind === "NON_NULL" && ref.ofType ? ref.ofType : ref;
+  if (bare.kind === "LIST" && bare.ofType) {
+    for (const item of listItems(value)) declareVariables(types, item, bare.ofType, variables);
+  } else if (bare.name && types.get(bare.name)?.kind === "INPUT_OBJECT") {
+    const inputFields = types.get(bare.name)?.inputFields || [];
+    for (const [name, fieldValue] of objectFields(value) || []) {
+      const field = inputFields.find((f) => f.name === name);
+      if (field) declareVariables(types, fieldValue, field.type, variables);
+    }
+  }
 }
 
 /** Returns a variable name not yet used in this operation; reuses it when the type matches. */

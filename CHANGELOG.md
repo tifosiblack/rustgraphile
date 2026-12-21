@@ -13,6 +13,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
   payload (`Authorization`) and applies the token's role and claims to its own database connection, so a token with
   no role or a role outside `--allowed-roles` is refused. `change_is_visible` checks each change under that role, and
   the `RowChanges` example plugin sends only visible rows. It no longer sends deletes, since the row is gone.
+- **Added:** the Explorer expands an argument of an input object type into its fields, and a list of input objects into
+  items that can be added and removed. A `$name` inside them is declared with the type of its field.
 
 ## 0.2.0
 

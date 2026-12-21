@@ -1,7 +1,7 @@
 // Tests for the explorer tree: checkbox selection and the operation text it writes to the editor.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { argumentKey, buildDocument, enumArgument, listItems, scanFields, toggleSelection } from "../src/tree.ts";
+import { argumentKey, buildDocument, enumArgument, listItems, listLiteral, objectFields, objectLiteral, scanFields, toggleSelection } from "../src/tree.ts";
 import type { Roots, SchemaType, TypeKind, TypeRef } from "../src/schema.ts";
 
 const named = (kind: TypeKind, name: string): TypeRef => ({ kind, name, ofType: null });
@@ -100,7 +100,7 @@ test("the document nests selected fields, writes a typename for bare objects, an
     "query {\n  allUsers {\n    nodes {\n      username\n    }\n  }\n  ping\n}",
   );
   const bare = new Set(["allUsers", "allUsers/nodes"]);
-  assert.match(buildDocument(types, roots, bare).text, /nodes \{\n\s+__typename\n\s+\}/);
+  assert.match(buildDocument(types, roots, bare).text, /nodes \{\n\s+__typename\n\s+}/);
 });
 
 test("required arguments become declared variables, and kinds with selections get named operations", () => {
@@ -123,4 +123,51 @@ test("the caret's field is the one under it, or the enclosing field between its 
   const text = "{ allUsers { nodes { username } } }";
   assert.equal(scanFields(text, text.indexOf("username") + 2).caretKey, "allUsers/nodes/username");
   assert.equal(scanFields(text, text.indexOf("nodes {") + 7).caretKey, "allUsers/nodes");
+});
+
+test("list items and input object fields keep nested objects, lists and strings whole", () => {
+  assert.deepEqual(listItems('[{a: 1, b: "x, y"}, {a: 2}]'), ['{a: 1, b: "x, y"}', "{a: 2}"]);
+  const fields = objectFields('{ name: "x, y", tags: [1, 2], nested: { a: 1 } }');
+  assert.deepEqual([...fields!], [
+    ["name", '"x, y"'],
+    ["tags", "[1, 2]"],
+    ["nested", "{ a: 1 }"],
+  ]);
+  assert.equal(objectLiteral(fields!), '{name: "x, y", tags: [1, 2], nested: { a: 1 }}');
+  assert.equal(objectLiteral(new Map([["a", ""]])), "{}");
+  assert.equal(listLiteral(["{a: 1}", "", "{}"]), "[{a: 1}, {}]");
+  assert.equal(objectFields("$filter"), null);
+  assert.equal(objectFields("")?.size, 0);
+});
+
+test("an input object argument and a list of input objects are written as values, with their nested variables declared", () => {
+  const inputTypes = new Map<string, SchemaType>([
+    ...types,
+    ["SearchFilter", { kind: "INPUT_OBJECT", name: "SearchFilter", inputFields: [
+      { name: "username", type: named("SCALAR", "String"), defaultValue: null },
+      { name: "age", type: nonNull(named("SCALAR", "Int")), defaultValue: null },
+    ] }],
+    ["SearchItem", { kind: "INPUT_OBJECT", name: "SearchItem", inputFields: [
+      { name: "username", type: named("SCALAR", "String"), defaultValue: null },
+    ] }],
+    ["Query", { kind: "OBJECT", name: "Query", fields: [
+      { name: "search", args: [
+        { name: "filter", type: named("INPUT_OBJECT", "SearchFilter"), defaultValue: null },
+        { name: "items", type: nonNull(list(nonNull(named("INPUT_OBJECT", "SearchItem")))), defaultValue: null },
+      ], type: named("SCALAR", "Boolean") },
+    ] }],
+  ]);
+  const values = new Map([
+    [argumentKey("search", "filter"), '{username: "ann", age: $age}'],
+    [argumentKey("search", "items"), '[{username: $name}, {}]'],
+  ]);
+  const { text, variables } = buildDocument(inputTypes, roots, new Set(["search"]), values);
+  assert.equal(
+    text,
+    'query($age: Int!, $name: String) {\n  search(filter: {username: "ann", age: $age}, items: [{username: $name}, {}])\n}',
+  );
+  assert.deepEqual(variables, [
+    { name: "age", type: "Int!" },
+    { name: "name", type: "String" },
+  ]);
 });
