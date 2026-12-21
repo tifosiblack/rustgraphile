@@ -25,3 +25,9 @@ node_modules/
 # Logs and coverage
 *.log
 coverage/
+
+# Binaires compilés des sous-paquets npm
+packages/rustgraphile-*/rustgraphile
+packages/rustgraphile-*/rustgraphile.exe
+*.tar.gz
+*.zip

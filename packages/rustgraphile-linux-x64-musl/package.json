@@ -1,0 +1,10 @@
+{
+  "name": "rustgraphile-linux-x64-musl",
+  "version": "0.1.0",
+  "description": "Rustgraphile native binary for Linux x64 (musl)",
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "libc": ["musl"],
+  "files": ["rustgraphile"],
+  "publishConfig": { "access": "public" }
+}

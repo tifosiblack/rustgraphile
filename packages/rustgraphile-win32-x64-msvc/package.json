@@ -1,0 +1,9 @@
+{
+  "name": "rustgraphile-win32-x64-msvc",
+  "version": "0.1.0",
+  "description": "Rustgraphile native binary for Windows x64",
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "files": ["rustgraphile.exe"],
+  "publishConfig": { "access": "public" }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "rustgraphile-linux-arm64-gnu",
+  "version": "0.1.0",
+  "description": "Rustgraphile native binary for Linux arm64 (glibc)",
+  "os": ["linux"],
+  "cpu": ["arm64"],
+  "libc": ["glibc"],
+  "files": ["rustgraphile"],
+  "publishConfig": { "access": "public" }
+}

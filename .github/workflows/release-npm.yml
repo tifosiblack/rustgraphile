@@ -1,0 +1,114 @@
+name: Release npm packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            pkg: rustgraphile-darwin-arm64
+            bin: rustgraphile
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            pkg: rustgraphile-darwin-x64
+            bin: rustgraphile
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            pkg: rustgraphile-linux-x64-gnu
+            bin: rustgraphile
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            pkg: rustgraphile-linux-x64-musl
+            bin: rustgraphile
+            use_cross: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            pkg: rustgraphile-linux-arm64-gnu
+            bin: rustgraphile
+            use_cross: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            pkg: rustgraphile-win32-x64-msvc
+            bin: rustgraphile.exe
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross
+        if: matrix.use_cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build binary
+        run: |
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            cross build --release --target ${{ matrix.target }}
+          else
+            cargo build --release --target ${{ matrix.target }}
+          fi
+        shell: bash
+
+      - name: Ensure executable bit (Unix)
+        if: runner.os != 'Windows'
+        run: chmod +x target/${{ matrix.target }}/release/${{ matrix.bin }}
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.pkg }}
+          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+
+  publish:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Sync versions from Cargo.toml
+        run: node scripts/sync-npm-version.mjs
+
+      - name: Stage binaries & publish platform packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for dir in artifacts/rustgraphile-*; do
+            pkg=$(basename "$dir")
+            cp "$dir"/* "packages/$pkg/"
+            chmod +x "packages/$pkg/rustgraphile" 2>/dev/null || true
+            npm publish "packages/$pkg" --provenance --access public
+          done
+
+      - name: Publish meta-package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish packages/rustgraphile --provenance --access public

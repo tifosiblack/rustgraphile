@@ -1,0 +1,9 @@
+{
+  "name": "rustgraphile-darwin-x64",
+  "version": "0.1.0",
+  "description": "Rustgraphile native binary for macOS x64",
+  "os": ["darwin"],
+  "cpu": ["x64"],
+  "files": ["rustgraphile"],
+  "publishConfig": { "access": "public" }
+}
