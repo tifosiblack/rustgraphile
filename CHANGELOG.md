@@ -5,6 +5,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+## 0.5.0
+
 - **Added:** plugins written in TypeScript. The `rustgraphile` npm package now starts the server inside Node.js or Bun
   (`createServer`), with typed plugins that rename and hide parts of the schema and add queries, mutations,
   subscriptions, table fields, filter operators and `orderBy` values. Resolvers use the database with the role and claims
