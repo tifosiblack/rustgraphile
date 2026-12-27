@@ -254,7 +254,11 @@ export interface Behavior {
 
 /** A field with a resolver. Use {@link defineField} to have the resolver typed from the rest. */
 export interface FieldDefinition {
-    /** The GraphQL type, such as `String!` or `[Stats!]`. It cannot be a generated type, such as `User`. */
+    /**
+     * The GraphQL type, such as `String!` or `[Stats!]`. For the generated type of a table with a primary key, such as
+     * `User`, the resolver returns an object with the primary key, by SQL name: `{ id: 1 }`. The server reads the rest of
+     * the row with the role of the request. A row that it cannot see is null, and is left out of a list.
+     */
     readonly type: string;
     /** The arguments, by name, with their GraphQL type and default: `{ limit: "Int = 10" }`. */
     readonly args?: Readonly<Record<string, string>>;
@@ -298,18 +302,30 @@ export interface SubscriptionDefinition {
 export interface SubscriptionContext extends Context {
     /**
      * Follows the changes of `table` (`users` or `app.users`), from this call on. Only changes to rows that the role of
-     * the subscriber can see are given, so deletes never are.
+     * the subscriber can see are given. A deleted row can no longer be checked, so deletes are given only when no
+     * row-level security applies to the role on this table, unless `uncheckedDeletes` is set.
      */
-    rowChanges(table: string): AsyncIterable<RowChange>;
+    rowChanges(table: string, options?: RowChangesOptions): AsyncIterable<RowChange>;
     /** Aborted when the subscription ends, to stop timers and other work. */
     readonly signal: AbortSignal;
+}
+
+export interface RowChangesOptions {
+    /**
+     * Also give the deletes in a table with row-level security, whoever could see the row. Decide yourself what the
+     * subscriber may learn before sending anything about them. Default: false.
+     */
+    readonly uncheckedDeletes?: boolean;
 }
 
 export interface RowChange {
     /** The table, as `schema.table`. */
     table: string;
-    operation: "INSERT" | "UPDATE";
-    /** The primary key columns of the row, by SQL name. Read the rest with {@link Context.query}. */
+    operation: "INSERT" | "UPDATE" | "DELETE";
+    /**
+     * The primary key columns of the row, by SQL name. Read the rest with {@link Context.query}, or return the key from
+     * a field of the generated type.
+     */
     primaryKey: Record<string, any>;
 }
 

@@ -10,10 +10,13 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
   subscriptions, table fields, filter operators and `orderBy` values. Resolvers use the database with the role and claims
   of the request. See [TypeScript plugins](docs/typescript-plugins.md). The platform packages also carry the native
   module, so they are about twice as large.
+- **Added:** a field of a TypeScript plugin can return the generated type of a table, such as `User`, by returning primary
+  keys. `rowChanges` reports deletes, by default only where no row-level security applies to the subscriber.
 - **Added:** for library users, the `rustgraphile` crate is also a library that starts the server from its options
   (`Server`, `CustomPlugins`), `serve_on` serves on a bound listener until a future completes, and plugin resolvers can
   use `RequestAuth`, `query_json`, `execute_json`, `field_from_sdl` and `subscription_field_from_sdl`.
-  `Plugin::mutation_fields` adds root mutations.
+  `Plugin::mutation_fields` adds root mutations. `GeneratedRows` and `types_from_sdl_with_rows` return rows of generated
+  types, and `deletion_is_visible` checks a deleted row.
 - **Fixed:** selecting a field that a Rust plugin adds with `object_fields` no longer fails with an unknown field error, and
   such a field can take arguments. `Plugin::required_columns` names the columns its resolver reads.
 - **Fixed:** a server that shuts down through `serve` or `serve_on` closes its WebSockets. They stayed open as long as the

@@ -38,7 +38,7 @@ test("the declarations type plugins", () => {
             same<typeof to, number>(true);
             same<typeof signal, AbortSignal>(true);
             for await (const change of rowChanges("users")) {
-                same<typeof change.operation, "INSERT" | "UPDATE">(true);
+                same<typeof change.operation, "INSERT" | "UPDATE" | "DELETE">(true);
                 yield to;
             }
         },

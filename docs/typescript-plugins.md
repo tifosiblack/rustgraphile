@@ -116,13 +116,42 @@ const profiles = definePlugin({
 - `requires` lists the columns the resolver reads. They come with the row, in the same statement, and are the only ones in
   `row`. Values have the form they have in responses, so a `bigint` is a string.
 - `typeDefs` declares types for your fields. Their fields read the object that the resolver returns.
-- A field cannot return a generated type, such as `User`.
+- A field can also return rows of your tables. See [Returning generated types](#returning-generated-types).
 
 `mutationFields` and `subscriptionFields` add fields to the other two root types. See [Mutations](#mutations) and
 [Subscriptions](#subscriptions).
 
 A field on a table's type is resolved once per row. A resolver that runs SQL therefore runs one statement per row; prefer
 a [computed column](smart-tags.md) in SQL for long lists.
+
+### Returning generated types
+
+For a field whose type is the generated type of a table, such as `User` or `[Post!]!`, return the primary key under its SQL
+column names. The server reads the rest: whatever the request selects under the field, relations included, in one
+statement.
+
+```ts
+const authors = definePlugin({
+  name: "authors",
+  queryFields: {
+    topAuthors: defineField({
+      type: "[User!]!",
+      args: { limit: "Int! = 10" },
+      resolve: (_row, { limit }, { query }) =>
+        query("select author_id as id from posts group by author_id order by count(*) desc limit $1", [limit]),
+    }),
+  },
+});
+```
+
+- The rows are read with the role and claims of the request. One that does not exist, or that the role cannot see, is null.
+  In a list it is left out, and the others keep the order you return them in.
+- Other properties of the object are ignored, so you can return the rows of a `query` as they are. Cast a `bigint` key
+  above 2^53 to `text`.
+- The types in `typeDefs` can have such fields too, for example `type Payload { user: User! }`.
+- In a mutation, the row is read after the resolver has finished, so it shows what was written, and a row you deleted is
+  null.
+- Only the types of tables with a primary key work this way: not connections, interfaces, or members of a union.
 
 ### The request
 
@@ -206,12 +235,43 @@ await createServer({ subscriptions: true, plugins: [...defaultPlugins, live] });
 
 The context has `query`, which cannot write, `role`, `claims` and `ip`, and also:
 
-- `rowChanges(table)`, which follows the inserts and updates of a table. It gives only rows that the subscriber's role can
-  see, and therefore never reports a delete.
+- `rowChanges(table)`, which follows the inserts, updates and deletes in a table. It gives only changes to rows that the
+  subscriber's role can see. See [Deletes](#deletes) for what that means once the row is gone.
 - `signal`, an `AbortSignal` that is aborted when the subscription ends. Use it to stop a timer or another source.
 
 When the client unsubscribes or leaves, or the server closes, the generator's `finally` blocks run. An error that
 `subscribe` throws is sent to the client and ends the subscription.
+
+A subscription field can [return a generated type](#returning-generated-types) as well. Yield the primary key:
+
+```ts
+const posts = definePlugin({
+  name: "posts",
+  subscriptionFields: {
+    postSaved: defineSubscription({
+      type: "Post!",
+      async *subscribe(_args, { rowChanges }) {
+        for await (const { operation, primaryKey } of rowChanges("posts")) {
+          if (operation !== "DELETE") yield primaryKey;
+        }
+      },
+    }),
+  },
+});
+```
+
+An item whose row the subscriber cannot see is skipped.
+
+### Deletes
+
+Row-level security cannot be checked against a row that no longer exists. A delete is therefore reported only when the
+subscriber's role can read the primary key and no row-level security applies to it on that table.
+
+For the other tables, `rowChanges("posts", { uncheckedDeletes: true })` reports every delete, including those of rows that
+the subscriber could never see. Only your code receives them, so decide there what to send. `primaryKey` is all that is
+known about the row.
+
+`TRUNCATE` is not reported, and neither is an update that makes a row invisible to the subscriber.
 
 ## Filters and sorting
 

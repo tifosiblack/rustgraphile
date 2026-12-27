@@ -9,7 +9,9 @@ use std::sync::Arc;
 use async_graphql::Request;
 use common::{TestDb, client, introspect_schemas};
 use rustgraphile_model::{V5Inflector, build};
-use rustgraphile_schema::{Database, RowChange, SchemaOptions, build_schema, change_is_visible};
+use rustgraphile_schema::{
+    Database, RowChange, SchemaOptions, build_schema, change_is_visible, deletion_is_visible,
+};
 use serde_json::json;
 use tokio::sync::broadcast;
 
@@ -55,6 +57,43 @@ async fn change_is_visible_applies_row_level_security_to_the_session() {
             .await
             .expect("check")
     );
+    db.client()
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("rollback");
+}
+
+#[tokio::test]
+async fn deletions_are_visible_only_without_row_level_security() {
+    let intro = introspect_schemas(&["public"]).await;
+    let model = Arc::new(build(&intro, &V5Inflector).expect("model"));
+    let db = TestDb(client().await);
+    let visible = async |table: &str| {
+        let change = RowChange {
+            table: format!("public.{table}"),
+            operation: "DELETE".to_owned(),
+            primary_key: json!({ "id": 1 }),
+        };
+        deletion_is_visible(&db, &model, &change)
+            .await
+            .expect("check")
+    };
+    // The owner of the table bypasses its policies.
+    assert!(visible("posts").await);
+    db.client()
+        .batch_execute("BEGIN; SELECT set_config('role', 'rustgraphile_anon', true)")
+        .await
+        .expect("role");
+    assert!(!visible("posts").await);
+    assert!(visible("tags").await);
+    db.client()
+        .batch_execute(
+            "RESET ROLE; REVOKE SELECT ON tags FROM rustgraphile_anon; \
+             SELECT set_config('role', 'rustgraphile_anon', true)",
+        )
+        .await
+        .expect("revoke");
+    assert!(!visible("tags").await);
     db.client()
         .batch_execute("ROLLBACK")
         .await

@@ -92,7 +92,20 @@ pub fn required_row<'a>(ctx: &ResolverContext<'a>) -> Option<&'a Value> {
 /// A JSON value as the result of a field. An object with a `__typename` resolves to that type, as
 /// interface and union fields need.
 pub fn json_result(value: serde_json::Value) -> Option<FieldValue<'static>> {
+    if value.is_array() && !has_typed_items(&value) {
+        // One value rather than a list of results, so that it suits a JSON scalar too.
+        return Value::from_json(value).ok().map(FieldValue::value);
+    }
     crate::resolve::json_field(Some(value))
+}
+
+/// Whether `value` is a list, at any depth, with an object that names its type.
+fn has_typed_items(value: &serde_json::Value) -> bool {
+    value.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item.get("__typename").is_some() || has_typed_items(item))
+    })
 }
 
 const READ_SAVEPOINT: &str = "rustgraphile_plugin";

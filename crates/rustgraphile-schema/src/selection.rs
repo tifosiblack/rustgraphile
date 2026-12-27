@@ -377,6 +377,18 @@ fn to_selection<'a>(
             call: Vec::new(),
         });
     }
+    if let Shape::Object(resource) = shape
+        && resource.plugin_fields.iter().any(|f| f.name == name)
+    {
+        // The plugin's resolver reads the arguments, and what is selected under the field.
+        return Ok(Selection {
+            response_key: field.alias().unwrap_or(name).to_owned(),
+            field: name.to_owned(),
+            children: Vec::new(),
+            args: None,
+            call: Vec::new(),
+        });
+    }
     let raw = arguments_of(&field)?;
     let grouped = |resource: &ModelResource| -> Result<Option<ConnectionArgs>, Error> {
         if name != "groupedAggregates" {
@@ -467,10 +479,7 @@ fn to_selection<'a>(
         }
         _ => None,
     };
-    // A plugin field's resolver reads its own arguments; the SQL does not depend on them.
-    let plugin_field = matches!(shape, Shape::Object(resource)
-        if resource.plugin_fields.iter().any(|f| f.name == name));
-    if args.is_none() && call.is_none() && !raw.is_empty() && !plugin_field {
+    if args.is_none() && call.is_none() && !raw.is_empty() {
         return Err(gql(format!(
             "arguments on `{name}` are not supported in this position"
         )));

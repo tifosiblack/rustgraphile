@@ -219,6 +219,78 @@ pub fn plan_by_key(
     Ok(planner.finish(sql))
 }
 
+/// Plans a read of the rows that `keys` names, in its order, as a list with null for a row that is not
+/// found. `keys` is the text of a JSON array that holds the values of each primary key, in the order of
+/// its columns. It is the first parameter of the query, so that one plan can serve other keys.
+pub fn plan_rows(
+    model: &Model,
+    schema: &str,
+    table: &str,
+    keys: String,
+    selection: &[Selection],
+) -> Result<Query, PlanError> {
+    let resource = find(model, schema, table)?;
+    let key = resource
+        .unique_keys
+        .iter()
+        .find(|key| key.is_primary)
+        .ok_or_else(|| {
+            PlanError::InvalidFilter(format!("`{schema}.{table}` has no primary key"))
+        })?;
+    let mut planner = Planner::new(model);
+    let keys = planner.param(Param::Text(keys));
+    let alias = planner.alias();
+    let mut conditions = Vec::with_capacity(key.columns.len());
+    for (index, column) in key.columns.iter().enumerate() {
+        let field = resource
+            .fields
+            .iter()
+            .find(|f| &f.column == column)
+            .ok_or_else(|| PlanError::UnknownField {
+                table: table.to_owned(),
+                field: column.clone(),
+            })?;
+        conditions.push(format!(
+            "{alias}.{} = (__key.value ->> {index})::{}",
+            quote(column),
+            field.pg_type
+        ));
+    }
+    let mut object = String::new();
+    planner.object(resource, &alias, selection, &mut object)?;
+    let sql = format!(
+        "SELECT json_agg((SELECT {object} FROM {} AS {alias} WHERE {}) ORDER BY __key.position) AS \"result\" \
+         FROM json_array_elements({keys}::text::json) WITH ORDINALITY AS __key (value, position)",
+        read_ref(resource),
+        conditions.join(" AND ")
+    );
+    Ok(planner.finish(sql))
+}
+
+/// Plans whether the session's role could see any row that was deleted from `schema.table`: it may
+/// read the primary key, and row-level security does not apply to it.
+pub fn plan_deletion_visible(model: &Model, schema: &str, table: &str) -> Result<Query, PlanError> {
+    let resource = find(model, schema, table)?;
+    let columns: Vec<String> = resource
+        .unique_keys
+        .iter()
+        .filter(|key| key.is_primary)
+        .flat_map(|key| &key.columns)
+        .map(|column| format!("has_column_privilege(t, {}, 'SELECT')", lit(column)))
+        .collect();
+    if columns.is_empty() {
+        return Err(PlanError::InvalidFilter(format!(
+            "`{schema}.{table}` has no primary key"
+        )));
+    }
+    let sql = format!(
+        "SELECT to_json(NOT row_security_active(t) AND {}) AS \"result\" FROM (SELECT {}::regclass::oid AS t) AS s",
+        columns.join(" AND "),
+        lit(&table_ref(resource))
+    );
+    Ok(Planner::new(model).finish(sql))
+}
+
 /// Plans `SELECT EXISTS` for the row of `schema.table` whose key columns hold `keys`. Each value is given
 /// as text and cast to its column's type, so keys of any type work. Row-level security applies, so the
 /// result says whether the session's role can see the row.

@@ -247,7 +247,8 @@ class Resolvers {
         const items = await this.#field(call).subscribe(call.args, {
             ...context(call, request),
             signal: controller.signal,
-            rowChanges: (table) => rowChanges(request.rowChanges(table)),
+            rowChanges: (table, { uncheckedDeletes = false } = {}) =>
+                rowChanges(request.rowChanges(table, uncheckedDeletes)),
         });
         const iterator = items?.[Symbol.asyncIterator]?.() ?? items?.[Symbol.iterator]?.();
         if (!iterator) throw new TypeError("`subscribe` must return an async iterable");

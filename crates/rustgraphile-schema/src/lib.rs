@@ -18,6 +18,7 @@ mod plugin;
 pub mod rate_limits;
 mod resolve;
 mod root;
+mod rows;
 mod sdl;
 mod selection;
 mod spatial;
@@ -31,8 +32,11 @@ pub use uploads::{StoreFuture, UploadStore, UploadedFile};
 
 pub use order::{CustomOrderBy, OrderByPlugin, OrderValue};
 pub use plugin::{RequestAuth, execute_json, json_result, query_json, required_row};
-pub use sdl::{field_from_sdl, subscription_field_from_sdl, types_from_sdl};
-pub use subscriptions::{RowChange, change_is_visible};
+pub use rows::{GeneratedRows, row_resource};
+pub use sdl::{
+    field_from_sdl, subscription_field_from_sdl, types_from_sdl, types_from_sdl_with_rows,
+};
+pub use subscriptions::{RowChange, change_is_visible, deletion_is_visible};
 
 /// The crates a plugin is written against, re-exported so that a plugin crate uses the same versions.
 pub use async_graphql;

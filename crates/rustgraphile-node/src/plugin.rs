@@ -18,8 +18,8 @@ use rustgraphile_schema::async_graphql::parser::types::{
 use rustgraphile_schema::filter::{SqlFilterPlugin, builtin_plugins};
 use rustgraphile_schema::sql::OrderKey;
 use rustgraphile_schema::{
-    CustomOrderBy, Plugin, SchemaOptions, field_from_sdl, subscription_field_from_sdl,
-    types_from_sdl,
+    CustomOrderBy, Plugin, SchemaOptions, field_from_sdl, row_resource,
+    subscription_field_from_sdl, types_from_sdl, types_from_sdl_with_rows,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -89,6 +89,14 @@ struct FieldDescription {
     description: Option<String>,
     #[serde(default)]
     requires: Vec<String>,
+}
+
+impl FieldDescription {
+    /// The field's type, without its list and non-null wrappers. `load` has checked the definition.
+    fn named_type(&self) -> Option<String> {
+        let types = sdl_types(&format!("type Query {{ {} }}", self.sdl)).ok()?;
+        types.fields.into_iter().next()
+    }
 }
 
 struct TsPlugin {
@@ -279,12 +287,22 @@ impl TsPlugin {
         Arc::new(target)
     }
 
-    fn field(&self, on: &str, access: Access, field: &FieldDescription) -> Option<Field> {
+    fn field(
+        &self,
+        model: &Model,
+        on: &str,
+        access: Access,
+        field: &FieldDescription,
+    ) -> Option<Field> {
         let target = self.target(on, field);
         let function = self.resolve.clone();
+        let row_type = row_type(model, field);
         // `load` has checked the definition.
         let built = field_from_sdl(&field.sdl, move |ctx| {
-            FieldFuture::new(resolve(ctx, function.clone(), target.clone(), access))
+            let (function, target, row_type) = (function.clone(), target.clone(), row_type.clone());
+            FieldFuture::new(async move {
+                resolve(ctx, function, target, access, row_type.as_deref()).await
+            })
         })
         .ok()?;
         Some(match &field.description {
@@ -308,29 +326,52 @@ impl TsPlugin {
                 ));
             }
         }
-        // Generated types read rows that the planner selected, not what a resolver returns.
+        // Generated types read rows that the planner selected, which takes a primary key.
         let generated: HashSet<&str> = model
             .resources
             .iter()
             .flat_map(|r| [&r.type_name, &r.connection_name, &r.edge_name])
             .map(String::as_str)
             .collect();
-        let (declared, mut used) = sdl_types(self.description.type_defs.as_deref().unwrap_or(""))?;
-        if let Some(ty) = declared.iter().find(|ty| generated.contains(ty.as_str())) {
+        let mut types = sdl_types(self.description.type_defs.as_deref().unwrap_or(""))?;
+        if let Some(ty) = types
+            .declared
+            .iter()
+            .find(|ty| generated.contains(ty.as_str()))
+        {
             return Err(format!(
                 "plugin `{name}` declares type `{ty}`, which the schema already has"
             ));
         }
-        for field in self.description.fields() {
-            used.extend(sdl_types(&format!("type Query {{ {} }}", field.sdl))?.1);
+        if let Some(ty) = types
+            .members
+            .iter()
+            .find(|ty| generated.contains(ty.as_str()))
+        {
+            return Err(format!(
+                "plugin `{name}` has the generated type `{ty}` in a union, which is not supported"
+            ));
         }
-        match used.iter().find(|ty| generated.contains(ty.as_str())) {
+        for field in self.description.fields() {
+            types.fields.extend(field.named_type());
+        }
+        match types
+            .fields
+            .iter()
+            .find(|ty| generated.contains(ty.as_str()) && row_resource(model, ty).is_none())
+        {
             Some(ty) => Err(format!(
-                "plugin `{name}` returns the generated type `{ty}`, which resolvers cannot do yet; declare a type in `typeDefs` instead"
+                "plugin `{name}` returns the generated type `{ty}`, but resolvers can only return the types of tables with a primary key"
             )),
             None => Ok(()),
         }
     }
+}
+
+/// The type of `field`, when it is the generated type of a table's rows.
+fn row_type(model: &Model, field: &FieldDescription) -> Option<Arc<str>> {
+    let resource = row_resource(model, &field.named_type()?)?;
+    Some(resource.type_name.as_str().into())
 }
 
 /// Whether `name`, written `table` or `schema.table`, is `resource`.
@@ -341,30 +382,41 @@ pub fn names_table(name: &str, resource: &ModelResource) -> bool {
     }
 }
 
-/// The types that `sdl` declares, and those its output types refer to.
-fn sdl_types(sdl: &str) -> Result<(Vec<String>, Vec<String>), String> {
-    let (mut declared, mut used) = (Vec::new(), Vec::new());
+/// The types that some SDL names.
+#[derive(Default)]
+struct SdlTypes {
+    declared: Vec<String>,
+    /// The members of its unions.
+    members: Vec<String>,
+    /// The types of its output fields, without their list and non-null wrappers.
+    fields: Vec<String>,
+}
+
+fn sdl_types(sdl: &str) -> Result<SdlTypes, String> {
+    let mut types = SdlTypes::default();
     if sdl.trim().is_empty() {
-        return Ok((declared, used));
+        return Ok(types);
     }
     let document = parse_schema(sdl).map_err(|err| err.to_string())?;
     for definition in &document.definitions {
         let TypeSystemDefinition::Type(ty) = definition else {
             continue;
         };
-        declared.push(ty.node.name.node.to_string());
+        types.declared.push(ty.node.name.node.to_string());
         let fields = match &ty.node.kind {
             TypeKind::Object(object) => &object.fields,
             TypeKind::Interface(interface) => &interface.fields,
             TypeKind::Union(union) => {
-                used.extend(union.members.iter().map(|member| member.node.to_string()));
+                let members = union.members.iter().map(|member| member.node.to_string());
+                types.members.extend(members);
                 continue;
             }
             _ => continue,
         };
-        used.extend(fields.iter().map(|field| named_type(&field.node.ty.node)));
+        let named = fields.iter().map(|field| named_type(&field.node.ty.node));
+        types.fields.extend(named);
     }
-    Ok((declared, used))
+    Ok(types)
 }
 
 fn named_type(ty: &SdlType) -> String {
@@ -530,31 +582,37 @@ impl Plugin for TsPlugin {
         }
     }
 
-    fn query_fields(&self, _: &Model) -> Vec<Field> {
+    fn query_fields(&self, model: &Model) -> Vec<Field> {
         self.description
             .query_fields
             .iter()
-            .filter_map(|field| self.field("Query", Access::Read, field))
+            .filter_map(|field| self.field(model, "Query", Access::Read, field))
             .collect()
     }
 
-    fn mutation_fields(&self, _: &Model) -> Vec<Field> {
+    fn mutation_fields(&self, model: &Model) -> Vec<Field> {
         self.description
             .mutation_fields
             .iter()
-            .filter_map(|field| self.field("Mutation", Access::Write, field))
+            .filter_map(|field| self.field(model, "Mutation", Access::Write, field))
             .collect()
     }
 
-    fn subscription_fields(&self, _: &Model) -> Vec<SubscriptionField> {
+    fn subscription_fields(&self, model: &Model) -> Vec<SubscriptionField> {
         self.description
             .subscription_fields
             .iter()
             .filter_map(|field| {
                 let target = self.target("Subscription", field);
                 let function = self.resolve.clone();
+                let row_type = row_type(model, field);
                 let built = subscription_field_from_sdl(&field.sdl, move |ctx| {
-                    SubscriptionFieldFuture::new(subscribe(ctx, function.clone(), target.clone()))
+                    SubscriptionFieldFuture::new(subscribe(
+                        ctx,
+                        function.clone(),
+                        target.clone(),
+                        row_type.clone(),
+                    ))
                 })
                 .ok()?;
                 Some(match &field.description {
@@ -565,10 +623,13 @@ impl Plugin for TsPlugin {
             .collect()
     }
 
-    fn object_fields(&self, _: &Model, resource: &ModelResource) -> Vec<(String, Field)> {
+    fn object_fields(&self, model: &Model, resource: &ModelResource) -> Vec<(String, Field)> {
         self.fields_of(resource)
             .filter_map(|(table, field)| {
-                Some((field.name.clone(), self.field(table, Access::Read, field)?))
+                Some((
+                    field.name.clone(),
+                    self.field(model, table, Access::Read, field)?,
+                ))
             })
             .collect()
     }
@@ -580,12 +641,12 @@ impl Plugin for TsPlugin {
             .unwrap_or_default()
     }
 
-    fn types(&self, _: &Model) -> Vec<Type> {
+    fn types(&self, model: &Model) -> Vec<Type> {
         // `load` has checked the SDL.
         self.description
             .type_defs
             .as_deref()
-            .and_then(|sdl| types_from_sdl(sdl).ok())
+            .and_then(|sdl| types_from_sdl_with_rows(sdl, model).ok())
             .unwrap_or_default()
     }
 }

@@ -410,6 +410,112 @@ test("mutations write in the transaction of the request", async () => {
     });
 });
 
+const rows = definePlugin({
+    name: "rows",
+    typeDefs: "type Pair { first: User others: [User!]! }",
+    queryFields: {
+        firstUser: defineField({ type: "User", resolve: () => ({ id: 1, username: "ignored" }) }),
+        usersByIds: defineField({
+            type: "[User]!",
+            args: { ids: "[Int]!" },
+            resolve: (_row, { ids }) => ids.map((id) => (id == null ? null : { id })),
+        }),
+        postsByIds: defineField({
+            type: "[Post]!",
+            args: { ids: "[Int!]!" },
+            resolve: (_row, { ids }) => ids.map((id) => ({ id })),
+        }),
+        pair: defineField({ type: "Pair!", resolve: () => ({ first: { id: 1 }, others: [{ id: 3 }, { id: 2 }] }) }),
+        anyPostTag: defineField({
+            type: "PostTag",
+            resolve: async (_row, _args, { query }) =>
+                (await query("select * from post_tags order by post_id, tag_id limit 1"))[0],
+        }),
+        hiddenPost: defineField({ type: "Post", resolve: () => ({ id: 2 }) }),
+        noKey: defineField({ type: "User", resolve: () => ({ rowId: 1 }) }),
+    },
+    objectFields: {
+        users: {
+            self: defineField({ type: "User!", requires: ["id"], resolve: (row) => row }),
+        },
+    },
+    mutationFields: {
+        retitle: defineField({
+            type: "Post",
+            args: { id: "Int!", title: "String!" },
+            resolve: async (_row, { id, title }, { query }) =>
+                (await query("update posts set title = $2 where id = $1 returning id", [id, title]))[0],
+        }),
+    },
+});
+
+test("fields return rows of generated types", async () => {
+    await serving(withPlugin(rows), async (server) => {
+        const data = async (text: string) => {
+            const response = await query(server, text);
+            assert.equal(response.errors, undefined, JSON.stringify(response.errors));
+            return response.data;
+        };
+        assert.deepEqual(
+            await data(`{
+                firstUser { __typename name: username posts: postsByAuthorId(first: 1) { nodes { headline } } }
+            }`),
+            { firstUser: { __typename: "User", name: "ada", posts: { nodes: [{ headline: "Analytical engines" }] } } },
+        );
+        // In the order returned, with duplicates, and without null and rows that do not exist.
+        assert.deepEqual(await data("{ usersByIds(ids: [3, 1, null, 99999, 3]) { username } }"), {
+            usersByIds: [{ username: "grace" }, { username: "ada" }, { username: "grace" }],
+        });
+        assert.deepEqual(await data("{ usersByIds(ids: []) { username } }"), { usersByIds: [] });
+        // Post 2 is a draft, which the anonymous role cannot see.
+        assert.deepEqual(await data("{ postsByIds(ids: [2, 1]) { headline } }"), {
+            postsByIds: [{ headline: "Analytical engines" }],
+        });
+        assert.deepEqual(await data("{ pair { first { username } others { username self { username } } } }"), {
+            pair: {
+                first: { username: "ada" },
+                others: [
+                    { username: "grace", self: { username: "grace" } },
+                    { username: "linus", self: { username: "linus" } },
+                ],
+            },
+        });
+        // Fields with arguments below a plugin's field, for each row of a list.
+        const nested = await data(`{
+            allUsers(first: 2) {
+                nodes { self { username postsByAuthorId(first: 1) { nodes { rowId } } self { rowId } } }
+            }
+        }`);
+        assert.deepEqual(
+            nested.allUsers.nodes.map((user: any) => [user.self.username, user.self.self.rowId]),
+            [
+                ["ada", 1],
+                ["linus", 2],
+            ],
+        );
+        assert.deepEqual(await data("{ firstUser { username } hiddenPost { headline } }"), {
+            firstUser: { username: "ada" },
+            hiddenPost: null,
+        });
+        // A primary key of two columns.
+        assert.equal((await data("{ anyPostTag { postId tagId } }")).anyPostTag.postId, 1);
+        const failed = await query(server, "{ noKey { username } }");
+        assert.match(
+            failed.errors?.[0]?.message ?? "",
+            /a `User` must be returned as an object with its primary key: `id`/,
+        );
+    });
+    await serving({ ...withPlugin(rows), defaultRole: undefined }, async (server) => {
+        const retitle = (title: string) =>
+            query(server, `mutation { retitle(id: 1, title: "${title}") { headline userByAuthorId { username } } }`);
+        const changed = await retitle("Changed");
+        await retitle("Analytical engines");
+        assert.deepEqual(changed, {
+            data: { retitle: { headline: "Changed", userByAuthorId: { username: "ada" } } },
+        });
+    });
+});
+
 test("filter operators and orderBy values", async () => {
     const plugin = definePlugin({
         name: "lists",
@@ -523,6 +629,32 @@ test("subscriptions send items, errors and row changes", async () => {
                     }
                 },
             }),
+            postRow: defineSubscription({
+                type: "Post",
+                async *subscribe(_args, { rowChanges }) {
+                    for await (const { primaryKey } of rowChanges("posts")) {
+                        yield { id: 99999 }; // Skipped: there is no such row.
+                        yield primaryKey;
+                    }
+                },
+            }),
+            tagDeleted: defineSubscription({
+                type: "JSON!",
+                async *subscribe(_args, { rowChanges }) {
+                    for await (const { operation, primaryKey } of rowChanges("tags")) {
+                        if (operation === "DELETE") yield Object.keys(primaryKey);
+                    }
+                },
+            }),
+            postDeleted: defineSubscription({
+                type: "JSON!",
+                args: { unchecked: "Boolean!" },
+                async *subscribe({ unchecked }, { rowChanges }) {
+                    for await (const change of rowChanges("posts", { uncheckedDeletes: unchecked })) {
+                        if (change.operation === "DELETE") yield change;
+                    }
+                },
+            }),
             wrongTable: defineSubscription({ type: "Int", subscribe: (_args, { rowChanges }) => rowChanges("nope") as any }),
         },
     });
@@ -534,6 +666,18 @@ test("subscriptions send items, errors and row changes", async () => {
                 args: { id: "Int!" },
                 resolve: async (_row, { id }, { query }) =>
                     (await query("update posts set title = title where id = $1 returning id", [id])).length,
+            }),
+            addAndDelete: defineField({
+                type: "Int!",
+                async resolve(_row, _args, { query }) {
+                    const [tag] = await query("insert into tags (name) values ('gone') returning id");
+                    await query("delete from tags where id = $1", [tag?.id]);
+                    const [post] = await query<{ id: number }>(
+                        "insert into posts (author_id, title) values (1, 'gone') returning id",
+                    );
+                    await query("delete from posts where id = $1", [post?.id]);
+                    return post!.id;
+                },
             }),
         },
     });
@@ -568,6 +712,38 @@ test("subscriptions send items, errors and row changes", async () => {
         });
         client.complete("d");
         await eventually(() => ended.length === 2);
+        assert.deepEqual(await client.next(), { type: "complete", id: "d" });
+
+        client.subscribe("row", "subscription { postRow { headline userByAuthorId { username } } }");
+        await new Promise((done) => setTimeout(done, 200));
+        await query(server, "mutation { touch(id: 1) }");
+        assert.deepEqual((await client.next()).payload.data, {
+            postRow: { headline: "Analytical engines", userByAuthorId: { username: "ada" } },
+        });
+        client.complete("row");
+        assert.equal((await client.next()).type, "complete");
+
+        // Row-level security applies to posts and not to tags, so only the deleted tag is reported.
+        client.subscribe("tags", "subscription { tagDeleted }");
+        client.subscribe("checked", "subscription { postDeleted(unchecked: false) }");
+        await new Promise((done) => setTimeout(done, 300));
+        await query(server, "mutation { addAndDelete }");
+        const deleted = await client.next();
+        assert.deepEqual([deleted.id, deleted.payload.data], ["tags", { tagDeleted: ["id"] }]);
+        await new Promise((done) => setTimeout(done, 200));
+        assert.deepEqual(client.received, []);
+        client.complete("tags");
+        client.complete("checked");
+        for (let i = 0; i < 2; i++) assert.equal((await client.next()).type, "complete");
+        client.subscribe("all", "subscription { postDeleted(unchecked: true) }");
+        await new Promise((done) => setTimeout(done, 200));
+        const { addAndDelete: id } = (await query(server, "mutation { addAndDelete }")).data;
+        assert.deepEqual((await client.next()).payload.data.postDeleted, {
+            table: "public.posts",
+            operation: "DELETE",
+            primaryKey: { id },
+        });
+        client.complete("all");
 
         // A client that leaves, and a server that closes, end the subscriptions too.
         ended.length = 0;
@@ -603,7 +779,18 @@ test("mistakes fail the start with their reason", async () => {
         [withPlugin({ name: "p", fieldNames: () => "x" } as any), /unknown property `fieldNames`/],
         [withPlugin({ name: "p", queryFields: { x: { type: "Int" } as any } }), /field `x` has no `resolve`/],
         [withPlugin({ name: "p", queryFields: { x: { ...field, type: "Int Int" } } }), /plugin `p`: field `x`/],
-        [withPlugin({ name: "p", queryFields: { x: { ...field, type: "User" } } }), /returns the generated type `User`/],
+        [
+            withPlugin({ name: "p", queryFields: { x: { ...field, type: "UserConnection" } } }),
+            /returns the generated type `UserConnection`, but/,
+        ],
+        [
+            withPlugin({
+                name: "p",
+                typeDefs: "union Found = User | Post",
+                queryFields: { x: { ...field, type: "Found" } },
+            }),
+            /generated type `User` in a union/,
+        ],
         [withPlugin({ name: "p", queryFields: { x: { ...field, type: "Nope" } } }), /Nope/],
         [withPlugin({ name: "p", typeDefs: "type User { id: Int }" }), /declares type `User`/],
         [withPlugin({ name: "p", queryFields: { allUsers: field } }), /Field `allUsers` already exists/],

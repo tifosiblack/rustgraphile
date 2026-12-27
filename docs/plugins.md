@@ -600,6 +600,10 @@ fn types(&self, _model: &Model) -> Vec<Type> {
 }
 ```
 
+To return rows of a table from a plugin's field, give the field the table's type and resolve it with
+`rustgraphile_schema::GeneratedRows`, which takes primary keys and reads what the request selects.
+`types_from_sdl_with_rows` lets the fields of your own types do the same.
+
 `subscription_fields` adds fields to the `Subscription` root. The root exists only when
 `SchemaOptions::subscriptions` is set and some plugin adds a field, so these fields are ignored otherwise.
 `rustgraphile_schema::subscription_field_from_sdl` declares one in SDL.
