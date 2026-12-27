@@ -5,6 +5,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+## 0.5.1
+
 - **Changed:** the npm packages are published with trusted publishing: a short-lived credential, tied to the release
   workflow, replaces the long-lived token.
 
