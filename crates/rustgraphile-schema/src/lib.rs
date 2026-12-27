@@ -14,6 +14,7 @@ mod functions;
 mod mutations;
 mod node;
 mod order;
+mod plugin;
 pub mod rate_limits;
 mod resolve;
 mod root;
@@ -29,7 +30,8 @@ pub use rate_limits::{ClientInfo, Limit, RateLimitsOptions, ensure_table};
 pub use uploads::{StoreFuture, UploadStore, UploadedFile};
 
 pub use order::{CustomOrderBy, OrderByPlugin, OrderValue};
-pub use sdl::types_from_sdl;
+pub use plugin::{RequestAuth, json_result, query_json, required_row};
+pub use sdl::{field_from_sdl, types_from_sdl};
 pub use subscriptions::{RowChange, change_is_visible};
 
 /// The crates a plugin is written against, re-exported so that a plugin crate uses the same versions.
@@ -113,6 +115,18 @@ pub trait Plugin: Send + Sync + std::fmt::Debug {
         Vec::new()
     }
 
+    /// The columns (SQL names) of `resource` that the resolver of `field`, one of this plugin's
+    /// [`object_fields`](Plugin::object_fields), reads. The row's query fetches them, and the
+    /// resolver gets them with [`required_row`].
+    fn required_columns(
+        &self,
+        _model: &Model,
+        _resource: &ModelResource,
+        _field: &str,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Extra GraphQL types to register, such as objects that a plugin's fields return.
     fn types(&self, _model: &Model) -> Vec<Type> {
         Vec::new()
@@ -190,6 +204,7 @@ pub struct UploadCount(pub usize);
 ///
 /// Requests must attach an `Arc<dyn Database>` via `Request::data`.
 pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema, SchemaError> {
+    let (model, mut plugin_fields) = plugin::with_object_fields(model, options)?;
     let recording = fast::Recording::start();
     let mut query = Object::new("Query")
         .implement("Node")
@@ -256,19 +271,12 @@ pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema
             }
             None => {
                 let mut object = types::object_type(&model, resource, &filters);
-                let mut taken = type_field_names(resource);
-                for plugin in &options.plugins {
-                    for (name, field) in plugin.object_fields(&model, resource) {
-                        plugin_extensions = true;
-                        if !taken.insert(name.clone()) {
-                            return Err(SchemaError(format!(
-                                "plugin `{}` adds field `{name}` to `{}`, which already has it",
-                                plugin.name(),
-                                resource.type_name
-                            )));
-                        }
-                        object = object.field(field);
-                    }
+                for field in plugin_fields
+                    .remove(&resource.type_name)
+                    .unwrap_or_default()
+                {
+                    plugin_extensions = true;
+                    object = object.field(field);
                 }
                 objects.push(object);
             }

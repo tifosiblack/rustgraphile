@@ -29,7 +29,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use deadpool_postgres::{Manager, Object, Pool};
-use rustgraphile_schema::{ClientInfo, Database, QueryBatch, UploadCount};
+use rustgraphile_schema::{ClientInfo, Database, QueryBatch, RequestAuth, UploadCount};
 use serde::Deserialize;
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
@@ -147,13 +147,23 @@ pub fn router(state: AppState) -> Router {
 /// Serves until Ctrl-C, then finishes in-flight requests.
 pub async fn serve(state: AppState, addr: SocketAddr) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    serve_on(state, listener, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+}
+
+/// Serves on `listener` until `shutdown` completes, then finishes in-flight requests.
+pub async fn serve_on(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
     axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
+    .with_graceful_shutdown(shutdown)
     .await
 }
 
@@ -328,6 +338,7 @@ async fn graphql(
         .data(db)
         .data(UploadCount(uploads))
         .data(ClientInfo::new(ip, user_id))
+        .data(RequestAuth { role, claims })
         .data(QueryBatch::new());
     let schema = state.schema.load_full();
     let execution = schema.execute(request);
@@ -528,6 +539,7 @@ pub async fn subscriber_data(
     }
     let mut data = Data::default();
     data.insert(Arc::new(SubscriberConnection(client)) as Arc<dyn Database>);
+    data.insert(RequestAuth { role, claims });
     Ok(data)
 }
 
@@ -537,6 +549,11 @@ struct SubscriberConnection(deadpool_postgres::ClientWrapper);
 impl Database for SubscriberConnection {
     fn client(&self) -> &tokio_postgres::Client {
         &self.0
+    }
+
+    /// The role and claims are set for the session, not in a transaction.
+    fn in_transaction(&self) -> bool {
+        false
     }
 }
 

@@ -2,7 +2,7 @@
 //! requested tree as JSON; nested relations are correlated subqueries.
 
 use rustgraphile_model::{
-    ArchiveKind, Codec, Model, ModelField, ModelFunction, ModelResource, Polymorphic,
+    ArchiveKind, Codec, Model, ModelField, ModelFunction, ModelResource, PluginField, Polymorphic,
     PolymorphicMode, Relation, RelationKind, Scalar, Spatial, SpatialKind, Through, UnionRef,
     parse_spatial_type,
 };

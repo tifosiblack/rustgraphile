@@ -11,6 +11,6 @@
   "os": ["linux"],
   "cpu": ["x64"],
   "libc": ["musl"],
-  "files": ["rustgraphile"],
+  "files": ["rustgraphile", "rustgraphile.node"],
   "publishConfig": { "access": "public" }
 }

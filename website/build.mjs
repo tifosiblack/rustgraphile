@@ -17,6 +17,7 @@ const DOC_ORDER = [
   "configuration",
   "smart-tags",
   "plugins",
+  "typescript-plugins",
   "uploads",
   "migration",
   "deviations",

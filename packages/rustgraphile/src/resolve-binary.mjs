@@ -25,11 +25,7 @@ function detectLibc() {
     return "gnu";
 }
 
-export function resolveBinaryPath() {
-    if (process.env.RUSTGRAPHILE_BIN) {
-        return process.env.RUSTGRAPHILE_BIN;
-    }
-
+function targetPath() {
     const { platform, arch } = process;
     const libc = detectLibc();
     const key =
@@ -41,6 +37,19 @@ export function resolveBinaryPath() {
             `Plateforme non supportée pour rustgraphile : ${key}. Définissez RUSTGRAPHILE_BIN si vous disposez d'un binaire local.`
         );
     }
+    return pkgSubpath;
+}
+
+/** The package that holds the native files of this platform. */
+export function platformPackage() {
+    return targetPath().split("/")[0];
+}
+
+export function resolveBinaryPath() {
+    if (process.env.RUSTGRAPHILE_BIN) {
+        return process.env.RUSTGRAPHILE_BIN;
+    }
+    const pkgSubpath = targetPath();
 
     try {
         return require.resolve(pkgSubpath);

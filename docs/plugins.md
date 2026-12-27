@@ -495,8 +495,9 @@ supported.
 
 ## Writing a plugin
 
-Custom plugins are Rust code. The CLI loads only the built-in names, so a custom plugin needs a small
-binary or a library that calls the builder itself.
+Custom plugins are written in Rust, as described here, or in TypeScript for a server that runs in Node.js or
+Bun: see [TypeScript plugins](typescript-plugins.md). The CLI loads only the built-in names, so a Rust plugin needs a
+small binary or a library that calls the builder itself.
 
 Built-in plugins live in `rustgraphile-plugins`: `simplify-inflection`, `omit-archived`, and the
 `filter`, `aggregates`, `order-by-related` and `uploads` switches. The `upload-storage` plugin
@@ -574,7 +575,17 @@ let schema = build_schema(model, &options)?;
 ```
 
 `object_fields` adds fields to one object type. It returns `(name, field)` pairs, so the schema can
-check the name against the fields the type already has.
+check the name against the fields the type already has. Name the columns a field's resolver reads in
+`required_columns`, and read them with `rustgraphile_schema::required_row`:
+
+```rust
+fn required_columns(&self, _model: &Model, _resource: &ModelResource, _field: &str) -> Vec<String> {
+    vec!["username".into()]
+}
+```
+
+`rustgraphile_schema::field_from_sdl` declares a field in SDL, with its arguments, and takes its resolver.
+`rustgraphile_schema::query_json` runs a `SELECT` with the role and claims of the request.
 
 `types` registers new GraphQL types, such as an object that a plugin's fields return. To declare them in
 SDL, use `rustgraphile_schema::types_from_sdl`. It returns the type definitions as dynamic types, and object

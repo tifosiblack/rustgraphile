@@ -5,6 +5,17 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+- **Added:** plugins written in TypeScript. The `rustgraphile` npm package now starts the server inside Node.js or Bun
+  (`createServer`), with typed plugins that rename and hide parts of the schema and add fields with their own resolvers.
+  Resolvers read the database with the role and claims of the request. See
+  [TypeScript plugins](docs/typescript-plugins.md). The platform packages also carry the native module, so they are
+  about twice as large.
+- **Added:** for library users, the `rustgraphile` crate is also a library that starts the server from its options
+  (`Server`, `CustomPlugins`), `serve_on` serves on a bound listener until a future completes, and plugin resolvers can
+  use `RequestAuth`, `query_json` and `field_from_sdl`.
+- **Fixed:** selecting a field that a Rust plugin adds with `object_fields` no longer fails with an unknown field error, and
+  such a field can take arguments. `Plugin::required_columns` names the columns its resolver reads.
+
 ## 0.4.0
 
 - **Fixed:** a request with several root fields and no role, claims or timeout no longer sends a `SAVEPOINT` that

@@ -23,6 +23,37 @@ pub fn types_from_sdl(sdl: &str) -> Result<Vec<Type>, String> {
     Ok(types)
 }
 
+/// Declares one field in SDL, such as `greeting(name: String = "you"): String!`, with its own resolver.
+pub fn field_from_sdl<F>(definition: &str, resolver: F) -> Result<Field, String>
+where
+    F: for<'a> Fn(ResolverContext<'a>) -> FieldFuture<'a> + Send + Sync + 'static,
+{
+    let document = async_graphql::parser::parse_schema(format!("type Query {{ {definition} }}"))
+        .map_err(|err| err.to_string())?;
+    let [TypeSystemDefinition::Type(ty)] = document.definitions.as_slice() else {
+        return Err("expected one field definition".to_owned());
+    };
+    let TypeKind::Object(object) = &ty.node.kind else {
+        return Err("expected one field definition".to_owned());
+    };
+    let [field] = object.fields.as_slice() else {
+        return Err("expected one field definition".to_owned());
+    };
+    let field = &field.node;
+    let mut out = Field::new(
+        field.name.node.to_string(),
+        type_ref(&field.ty.node),
+        resolver,
+    );
+    for argument in &field.arguments {
+        out = out.argument(input_field(&argument.node));
+    }
+    if let Some(d) = &field.description {
+        out = out.description(d.node.clone());
+    }
+    Ok(out)
+}
+
 fn convert(definition: &TypeDefinition) -> Result<Type, String> {
     if definition.extend {
         return Err(format!(
@@ -170,7 +201,7 @@ mod tests {
     use async_graphql::{Request, Value};
     use serde_json::json;
 
-    use super::types_from_sdl;
+    use super::{field_from_sdl, types_from_sdl};
 
     const SDL: &str = r#"
         enum PostStatus { DRAFT PUBLISHED }
@@ -287,5 +318,15 @@ mod tests {
             assert!(error.contains(message), "{error}");
         }
         assert!(types_from_sdl("type {").is_err());
+    }
+
+    #[test]
+    fn a_field_definition_declares_exactly_one_field() {
+        let field =
+            |sdl| field_from_sdl(sdl, |_| FieldFuture::new(async { Ok(None::<FieldValue>) }));
+        assert!(field("greeting(name: String = \"you\"): String!").is_ok());
+        assert!(field("a: Int b: Int").is_err());
+        assert!(field("a: Int } type B { b: Int").is_err());
+        assert!(field("a").is_err());
     }
 }

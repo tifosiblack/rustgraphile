@@ -32,11 +32,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Two more checks apply when you touch the matching files:
+Three more checks apply when you touch the matching files:
 
 - **GraphiQL page** (`crates/rustgraphile-server/graphiql`): run `npm ci`, `npm run typecheck`,
   `npm test` and `npm run build`. The build writes `dist/index.html`, which is embedded in the
   binary, so commit the rebuilt file with your source change. CI fails if it is stale.
+- **Node module** (`crates/rustgraphile-node`, `packages/rustgraphile`): build it with
+  `cargo build -p rustgraphile-node`, copy `target/debug/librustgraphile_node.so` (`.dylib` on macOS) to a file ending in
+  `.node`, and set `RUSTGRAPHILE_NATIVE` to its path. Then run `npm ci`, `npm run typecheck`, `npm test` and `bun test` in
+  `crates/rustgraphile-node/tests`.
 - **Documentation** (`README.md`, `docs/`, `website/`): run `npm ci && npm run build` in `website/`.
   It fails on broken internal links, so link other docs as `docs/<page>.md`.
 

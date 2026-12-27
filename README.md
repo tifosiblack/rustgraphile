@@ -25,6 +25,7 @@ connections and the same global node IDs, so most existing clients and schemas c
 | [Configuration](docs/configuration.md) | every flag, environment variable and endpoint |
 | [Smart tags](docs/smart-tags.md) | renaming, hiding and reshaping tables, columns and functions |
 | [Plugins](docs/plugins.md) | the built-in plugins, and writing your own |
+| [TypeScript plugins](docs/typescript-plugins.md) | running the server in Node.js or Bun, with plugins in TypeScript |
 | [File uploads](docs/uploads.md) | storing uploaded files in `bytea` columns |
 | [Migrating from PostGraphile](docs/migration.md) | moving an existing PostGraphile v5 API |
 | [Deviations](docs/deviations.md) | measured differences from PostGraphile v5, with reasons |

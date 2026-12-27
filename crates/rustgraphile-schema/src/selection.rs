@@ -467,7 +467,10 @@ fn to_selection<'a>(
         }
         _ => None,
     };
-    if args.is_none() && call.is_none() && !raw.is_empty() {
+    // A plugin field's resolver reads its own arguments; the SQL does not depend on them.
+    let plugin_field = matches!(shape, Shape::Object(resource)
+        if resource.plugin_fields.iter().any(|f| f.name == name));
+    if args.is_none() && call.is_none() && !raw.is_empty() && !plugin_field {
         return Err(gql(format!(
             "arguments on `{name}` are not supported in this position"
         )));
