@@ -5,6 +5,9 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+- **Fixed:** the npm binary for Linux x64 (glibc) now starts on Debian 12, and so in the `node:22` Docker image. It
+  needed glibc 2.39.
+
 ## 0.4.0
 
 - **Fixed:** a request with several root fields and no role, claims or timeout no longer sends a `SAVEPOINT` that
