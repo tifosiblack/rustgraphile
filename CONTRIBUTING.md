@@ -68,6 +68,10 @@ Maintainers release from GitHub: **Actions > Create release > Run workflow**, on
 Tick *dry run* to see only the version and the notes. If a publishing workflow does not start, run *Release* or
 *Release npm packages* by hand on the tag.
 
+Publishing to npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers), not a token: in its settings on
+npmjs.com, each package trusts the workflow `release-npm.yml` of this repository. A new package has to be published by
+hand once before it can be set up the same way.
+
 To release by hand, run `node scripts/release.mjs [auto|patch|minor|major|X.Y.Z]`, commit the result, and push a
 matching `vX.Y.Z` tag.
 

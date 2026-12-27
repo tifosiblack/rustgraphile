@@ -1,5 +1,10 @@
 name: Release npm packages
 
+# Publishes `rustgraphile` and one package per platform to npm. create-release.yml starts it on the tag
+# through workflow_dispatch. Running it again publishes only what is missing.
+#
+# There is no npm token: each package trusts this file (package settings on npmjs.com, "Trusted
+# publishing"), so renaming it means updating all of them.
 on:
   push:
     tags:
@@ -8,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   build:
@@ -116,13 +120,17 @@ jobs:
     name: Publish to npm
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # identifies this workflow to npm, and signs the provenance statement
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24 # trusted publishing needs npm 11.5.1 or later
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
 
       - name: Download all artifacts
         uses: actions/download-artifact@v8
@@ -139,18 +147,23 @@ jobs:
       - name: Sync versions from Cargo.toml
         run: node scripts/sync-npm-version.mjs
 
-      - name: Stage binaries & publish platform packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Stage binaries
         run: |
           for dir in artifacts/rustgraphile-*; do
             pkg=$(basename "$dir")
             cp "$dir"/* "packages/$pkg/"
             chmod +x "packages/$pkg/rustgraphile" 2>/dev/null || true
-            npm publish "./packages/$pkg" --provenance --access public
           done
 
-      - name: Publish meta-package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish ./packages/rustgraphile --provenance --access public
+      - name: Publish
+        run: |
+          version=$(jq -r .version packages/rustgraphile/package.json)
+          # The main package comes last, once the packages it depends on exist.
+          for package in packages/rustgraphile-* packages/rustgraphile; do
+            name=$(jq -r .name "$package/package.json")
+            if npm view "$name@$version" version 2> /dev/null | grep -q .; then
+              echo "$name@$version is already published"
+            else
+              npm publish "./$package" --access public
+            fi
+          done
