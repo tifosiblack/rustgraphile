@@ -5,6 +5,9 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+- **Changed:** the npm packages are published with trusted publishing: a short-lived credential, tied to the release
+  workflow, replaces the long-lived token.
+
 ## 0.5.0
 
 - **Added:** plugins written in TypeScript. The `rustgraphile` npm package now starts the server inside Node.js or Bun
