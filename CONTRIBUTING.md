@@ -53,10 +53,19 @@ for library users explicitly, as the existing entries do.
 
 ## Releases
 
-Maintainers release by bumping `version` in the `[workspace.package]` table of `Cargo.toml`, moving
-the *Unreleased* entries under a new version heading, and pushing a tag `vX.Y.Z` that matches. The
-release workflow checks the tag against `Cargo.toml`, builds the binaries and container image, and
-creates the GitHub release.
+Maintainers release from GitHub: **Actions > Create release > Run workflow**, on `main`. The workflow
+
+1. checks that CI passed on the last commit of `main`;
+2. picks the version from the *Unreleased* entries of `CHANGELOG.md`: a patch if they are all **Fixed**, otherwise a
+   minor (a major for a **Breaking** entry, from 1.0.0 on). Choose a bump or type a version to override it;
+3. moves those entries under the new version, bumps the crates, and pushes the commit and the tag `vX.Y.Z`;
+4. starts the workflows that publish the binaries, the container image, the GitHub release and the npm packages.
+
+Tick *dry run* to see only the version and the notes. If a publishing workflow does not start, run *Release* or
+*Release npm packages* by hand on the tag.
+
+To release by hand, run `node scripts/release.mjs [auto|patch|minor|major|X.Y.Z]`, commit the result, and push a
+matching `vX.Y.Z` tag.
 
 ## Reporting security issues
 
