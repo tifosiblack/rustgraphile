@@ -17,6 +17,11 @@ export function defineField<
     const Columns extends string = never,
 >(field: TypedField<Type, Args, Columns>): FieldDefinition;
 
+/** Like {@link defineField}, for a field of `subscriptionFields`. */
+export function defineSubscription<const Type extends string, const Args extends Record<string, string> = {}>(
+    field: TypedSubscription<Type, Args>,
+): SubscriptionDefinition;
+
 /** The plugins that are on when `plugins` is left out. */
 export const defaultPlugins: readonly ["filter", "many-to-many"];
 
@@ -90,6 +95,10 @@ export interface ServerOptions {
     explorer?: boolean;
     /** Rebuild the schema after DDL. The model hooks run again. */
     watch?: boolean;
+    /**
+     * Turn subscriptions on, over WebSocket at `/graphql/ws`. Needed for {@link Plugin.subscriptionFields}. Installs a
+     * trigger on every exposed table with a primary key, which reports its changes.
+     */
     subscriptions?: boolean;
     maxDepth?: number;
     maxComplexity?: number;
@@ -117,7 +126,7 @@ export interface ServerOptions {
  * Changes the generated schema.
  *
  * The hooks run while the schema is built, and must be synchronous. A hook that returns nothing keeps the default. The
- * resolvers in `queryFields` and `objectFields` run with each request, and may be async.
+ * resolvers of the fields run with each request, and may be async.
  */
 export interface Plugin {
     /** Unique among the plugins of a server. */
@@ -140,9 +149,52 @@ export interface Plugin {
     readonly typeDefs?: string;
     /** Fields of the root `Query` type, by name. */
     readonly queryFields?: Readonly<Record<string, FieldDefinition>>;
+    /**
+     * Fields of the root `Mutation` type, by name. Their {@link Context.query} can write. The request is one transaction,
+     * which is rolled back when any of its fields fails.
+     */
+    readonly mutationFields?: Readonly<Record<string, FieldDefinition>>;
+    /** Fields of the root `Subscription` type, by name. They need {@link ServerOptions.subscriptions}. */
+    readonly subscriptionFields?: Readonly<Record<string, SubscriptionDefinition>>;
     /** Fields of a table's type, by table (`users` or `app.users`, its SQL name) and field name. */
     readonly objectFields?: Readonly<Record<string, Readonly<Record<string, FieldDefinition>>>>;
+
+    /** Operators of the filter inputs, by name. They need the built-in plugin `filter`. */
+    readonly filterOperators?: Readonly<Record<string, FilterOperator>>;
+    /**
+     * Values of a table's `orderBy`, by table (`users` or `app.users`) and value name, such as `NEWEST_FIRST`. Each one
+     * lists the columns (SQL names) to sort by.
+     */
+    readonly orderBy?: Readonly<Record<string, Readonly<Record<string, readonly OrderKey[]>>>>;
 }
+
+export interface FilterOperator {
+    /** The scalars of the columns it applies to. */
+    readonly types: readonly FilterableScalar[];
+    /**
+     * The condition, such as `{column} ~ {value}`. The value is sent as a parameter. The rest is trusted SQL, so never
+     * build it from user input.
+     */
+    readonly sql: string;
+    /** What the operator takes: a value of the column's type (`column`, the default), or a `String` (`text`). */
+    readonly value?: "column" | "text";
+}
+
+export type FilterableScalar =
+    | "Int"
+    | "BigInt"
+    | "BigFloat"
+    | "Float"
+    | "Boolean"
+    | "String"
+    | "UUID"
+    | "Datetime"
+    | "Date"
+    | "Time"
+    | "Interval";
+
+/** A column name, ascending, or a column with its direction. */
+export type OrderKey = string | { readonly column: string; readonly descending?: boolean };
 
 export interface Default {
     /** The name the field has without this plugin. */
@@ -214,8 +266,8 @@ export interface FieldDefinition {
 
 export interface Context {
     /**
-     * Runs a `SELECT` with the connection, role and claims of the request, so row-level security applies. It cannot
-     * write. Use `$1`, `$2` and so on for `params`: arrays are sent as PostgreSQL arrays, and objects as JSON.
+     * Runs one statement with the connection, role and claims of the request, so row-level security applies. Only the
+     * resolvers of {@link Plugin.mutationFields} can write, and get the rows of the `RETURNING` clause. Use `$1`, `$2` and so on for `params`: arrays are sent as PostgreSQL arrays, and objects as JSON.
      *
      * Rows have the form of `to_json`: dates are strings, and a `bigint` above 2^53 loses precision unless the query
      * casts it to `text`.
@@ -230,6 +282,48 @@ export interface Context {
     /** The address of the client, or of the proxy in front of the server. */
     readonly ip: string | undefined;
 }
+
+/** A subscription field. Use {@link defineSubscription} to have `subscribe` typed from the rest. */
+export interface SubscriptionDefinition {
+    readonly type: string;
+    readonly args?: Readonly<Record<string, string>>;
+    readonly description?: string;
+    /** Returns the items to send, most simply as an async generator. */
+    subscribe(
+        args: any,
+        context: SubscriptionContext,
+    ): AsyncIterable<unknown> | Iterable<unknown> | Promise<AsyncIterable<unknown> | Iterable<unknown>>;
+}
+
+export interface SubscriptionContext extends Context {
+    /**
+     * Follows the changes of `table` (`users` or `app.users`), from this call on. Only changes to rows that the role of
+     * the subscriber can see are given, so deletes never are.
+     */
+    rowChanges(table: string): AsyncIterable<RowChange>;
+    /** Aborted when the subscription ends, to stop timers and other work. */
+    readonly signal: AbortSignal;
+}
+
+export interface RowChange {
+    /** The table, as `schema.table`. */
+    table: string;
+    operation: "INSERT" | "UPDATE";
+    /** The primary key columns of the row, by SQL name. Read the rest with {@link Context.query}. */
+    primaryKey: Record<string, any>;
+}
+
+export interface TypedSubscription<Type extends string, Args extends Record<string, string>> {
+    readonly type: Type;
+    readonly args?: Args;
+    readonly description?: string;
+    subscribe(
+        args: ArgumentsOf<Args>,
+        context: SubscriptionContext,
+    ): Items<OutputOf<Type>> | Promise<Items<OutputOf<Type>>>;
+}
+
+type Items<T> = AsyncIterable<T> | Iterable<T>;
 
 export interface TypedField<
     Type extends string,

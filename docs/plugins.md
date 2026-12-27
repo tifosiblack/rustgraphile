@@ -587,6 +587,9 @@ fn required_columns(&self, _model: &Model, _resource: &ModelResource, _field: &s
 `rustgraphile_schema::field_from_sdl` declares a field in SDL, with its arguments, and takes its resolver.
 `rustgraphile_schema::query_json` runs a `SELECT` with the role and claims of the request.
 
+`mutation_fields` adds root `Mutation` fields. Their resolvers write with `rustgraphile_schema::execute_json`, in the
+transaction of the request, which is rolled back when a field fails.
+
 `types` registers new GraphQL types, such as an object that a plugin's fields return. To declare them in
 SDL, use `rustgraphile_schema::types_from_sdl`. It returns the type definitions as dynamic types, and object
 fields read from the parent object. Fields that take arguments need a Rust resolver, and the helper rejects them:
@@ -599,6 +602,7 @@ fn types(&self, _model: &Model) -> Vec<Type> {
 
 `subscription_fields` adds fields to the `Subscription` root. The root exists only when
 `SchemaOptions::subscriptions` is set and some plugin adds a field, so these fields are ignored otherwise.
+`rustgraphile_schema::subscription_field_from_sdl` declares one in SDL.
 
 ### Rules
 
@@ -618,8 +622,8 @@ A plugin is a Rust type in your own crate. Depend on the library crates and impl
 
 - `rustgraphile_model::ModelPlugin` changes the model before the schema is built: rename fields, change
   a table's behavior, or name the archive column.
-- `rustgraphile_schema::Plugin` adds root `Query` fields, object fields, new types, and `Subscription`
-  fields (`query_fields`, `object_fields`, `types`, `subscription_fields`), or sets schema options
+- `rustgraphile_schema::Plugin` adds root `Query` and `Mutation` fields, object fields, new types, and `Subscription`
+  fields (`query_fields`, `mutation_fields`, `object_fields`, `types`, `subscription_fields`), or sets schema options
   before generation (`configure`).
 - `rustgraphile_schema::filter::FilterPlugin` adds operators to the filter inputs. Push it onto
   `FilterConfig::plugins`, or use the `CompareFilterPlugin` and `SqlFilterPlugin` helpers.

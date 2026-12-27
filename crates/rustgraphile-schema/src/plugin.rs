@@ -96,6 +96,7 @@ pub fn json_result(value: serde_json::Value) -> Option<FieldValue<'static>> {
 }
 
 const READ_SAVEPOINT: &str = "rustgraphile_plugin";
+const WRITE_SAVEPOINT: &str = "rustgraphile_plugin_write";
 
 /// Runs the `SELECT` in `sql` on the request's connection, with its role and claims, and returns the
 /// rows as a JSON array of objects.
@@ -114,13 +115,10 @@ pub async fn query_json(
     // The line break ends a trailing `--` comment.
     let sql = format!(
         "SELECT coalesce(json_agg(\"__r\"), '[]')::text FROM ({}\n) AS \"__r\"",
-        sql.trim().trim_end_matches(';')
+        statement(sql)
     );
     let params: Vec<TextParam> = params.iter().map(TextParam::new).collect();
-    let typed: Vec<(&(dyn ToSql + Sync), Type)> = params
-        .iter()
-        .map(|p| (p as &(dyn ToSql + Sync), Type::UNKNOWN))
-        .collect();
+    let typed = typed(&params);
     let (open, close) = if db.in_transaction() {
         (
             format!("SAVEPOINT {READ_SAVEPOINT}; SET LOCAL transaction_read_only = on"),
@@ -141,13 +139,91 @@ pub async fn query_json(
     opened.map_err(failed)?;
     let rows = rows.map_err(failed)?;
     closed.map_err(failed)?;
+    json_rows(&rows)
+}
+
+/// Like [`query_json`], for a statement that may write: `INSERT`, `UPDATE`, `DELETE`, `MERGE` or a
+/// `SELECT`. Returns the rows of its `RETURNING` clause, or none without one.
+///
+/// The write belongs to the request's transaction, and a request without one is an error. A failed
+/// statement leaves the transaction usable. Only the resolver of a mutation should use it, one
+/// statement at a time.
+pub async fn execute_json(
+    db: &dyn Database,
+    sql: &str,
+    params: &[serde_json::Value],
+) -> Result<serde_json::Value, DbError> {
+    if !db.in_transaction() {
+        return Err(error(
+            "this connection has no transaction to write in; send the mutation over HTTP",
+        ));
+    }
+    let sql = statement(sql);
+    let rows = if returns_rows(sql) {
+        "coalesce(json_agg(\"__r\"), '[]')::text FROM \"__r\""
+    } else {
+        "'[]'::text"
+    };
+    let sql = format!("WITH \"__r\" AS ({sql}\n) SELECT {rows}");
+    let params: Vec<TextParam> = params.iter().map(TextParam::new).collect();
+    let typed = typed(&params);
+    let client = db.client();
+    let open = format!("SAVEPOINT {WRITE_SAVEPOINT}");
+    let (opened, rows) = tokio::join!(
+        biased;
+        client.batch_execute(&open),
+        client.query_typed(&sql, &typed),
+    );
+    opened.map_err(|err| describe(&err))?;
+    let close = match &rows {
+        Ok(_) => format!("RELEASE SAVEPOINT {WRITE_SAVEPOINT}"),
+        Err(_) => {
+            format!("ROLLBACK TO SAVEPOINT {WRITE_SAVEPOINT}; RELEASE SAVEPOINT {WRITE_SAVEPOINT}")
+        }
+    };
+    let closed = client.batch_execute(&close).await;
+    let rows = rows.map_err(|err| describe(&err))?;
+    closed.map_err(|err| describe(&err))?;
+    json_rows(&rows)
+}
+
+/// `sql` without the semicolon that ends it, so that it fits in a larger statement.
+fn statement(sql: &str) -> &str {
+    sql.trim().trim_end_matches(';')
+}
+
+/// Whether PostgreSQL lets a query read from `sql`: it does not when a write has no `RETURNING`.
+fn returns_rows(sql: &str) -> bool {
+    let mut words = sql
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty());
+    let writes = words.next().is_some_and(|first| {
+        ["insert", "update", "delete", "merge"]
+            .iter()
+            .any(|verb| first.eq_ignore_ascii_case(verb))
+    });
+    !writes || words.any(|word| word.eq_ignore_ascii_case("returning"))
+}
+
+fn typed(params: &[TextParam]) -> Vec<(&(dyn ToSql + Sync), Type)> {
+    params
+        .iter()
+        .map(|p| (p as &(dyn ToSql + Sync), Type::UNKNOWN))
+        .collect()
+}
+
+fn json_rows(rows: &[tokio_postgres::Row]) -> Result<serde_json::Value, DbError> {
     let text: &str = rows.first().map_or("[]", |row| row.get(0));
-    serde_json::from_str(text).map_err(|err| DbError {
-        message: err.to_string(),
+    serde_json::from_str(text).map_err(|err| error(&err.to_string()))
+}
+
+fn error(message: &str) -> DbError {
+    DbError {
+        message: message.to_owned(),
         code: None,
         hint: None,
         constraint: None,
-    })
+    }
 }
 
 /// A parameter sent as text, for PostgreSQL to read as the type it infers.
@@ -223,5 +299,13 @@ mod tests {
                 .as_deref(),
             Some(r#"{"a\"b","c\\d",NULL,"1",{"true"}}"#)
         );
+    }
+
+    #[test]
+    fn writes_return_rows_only_with_a_returning_clause() {
+        assert!(returns_rows("select 1"));
+        assert!(returns_rows("insert into t values (1) RETURNING id"));
+        assert!(!returns_rows("\n Insert into t values (1)"));
+        assert!(returns_rows("with a as (select 1) select * from a"));
     }
 }

@@ -11,7 +11,8 @@ use async_graphql::{Request, Value};
 use common::{TestDb, client, introspect_schemas};
 use rustgraphile_model::{Model, ModelResource, V5Inflector, build};
 use rustgraphile_schema::{
-    Database, Plugin, SchemaOptions, build_schema, field_from_sdl, query_json, required_row,
+    Database, Plugin, SchemaOptions, build_schema, execute_json, field_from_sdl, query_json,
+    required_row,
 };
 use serde_json::json;
 
@@ -109,4 +110,40 @@ async fn reads_leave_a_transaction_usable_and_unchanged() {
         .await
         .expect("the transaction is usable");
     assert_eq!(row.get::<_, &str>(0), "off");
+}
+
+/// A connection without a transaction, as a WebSocket has.
+struct Session(tokio_postgres::Client);
+
+impl Database for Session {
+    fn client(&self) -> &tokio_postgres::Client {
+        &self.0
+    }
+
+    fn in_transaction(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test]
+async fn writes_need_a_transaction_and_survive_a_failed_statement() {
+    let refused = execute_json(&Session(client().await), "DELETE FROM tags", &[]).await;
+    let message = refused.expect_err("no transaction").to_string();
+    assert!(message.contains("no transaction to write in"), "{message}");
+
+    let db = TestDb(client().await);
+    db.client().batch_execute("BEGIN").await.expect("begin");
+    let insert = "INSERT INTO tags (name) VALUES ($1) RETURNING name;";
+    let name = [json!("execute-json")];
+    let added = execute_json(&db, insert, &name).await.expect("insert");
+    assert_eq!(added, json!([{ "name": "execute-json" }]));
+    // unique_violation
+    let failed = execute_json(&db, insert, &name).await;
+    assert_eq!(failed.expect_err("fails").code.as_deref(), Some("23505"));
+    let removed = execute_json(&db, "DELETE FROM tags WHERE name = $1", &name).await;
+    assert_eq!(removed.expect("delete"), json!([]));
+    db.client()
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("rollback");
 }

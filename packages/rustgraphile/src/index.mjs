@@ -9,6 +9,7 @@ const NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
 const PLUGIN_NAME = /^[\w@/.:-]+$/;
 const RENAMING_HOOKS = ["fieldName", "allRowsFieldName", "relationFieldName", "nodeLookupFieldName"];
 const BEHAVIOR_HOOKS = ["tableBehavior", "columnBehavior"];
+const ROOT_FIELDS = { Query: "queryFields", Mutation: "mutationFields", Subscription: "subscriptionFields" };
 const HOOKS = [...RENAMING_HOOKS, ...BEHAVIOR_HOOKS];
 
 /** An error of a query run with `ctx.query`. */
@@ -33,9 +34,14 @@ export function defineField(field) {
     return field;
 }
 
+/** Returns `field`, with the types of `subscribe` derived from `type` and `args`. */
+export function defineSubscription(field) {
+    return field;
+}
+
 /** Builds the schema and serves it. Resolves once the server accepts requests. */
 export async function createServer(options = {}) {
-    const input = nativeInput(options);
+    const { input, resolvers } = nativeInput(options);
     // The native module does not keep the process running, so that a closed server lets it exit.
     const alive = setInterval(() => {}, 2 ** 30);
     try {
@@ -46,7 +52,10 @@ export async function createServer(options = {}) {
             address,
             url: `http://${address}/graphql`,
             close() {
-                closed ??= server.close().finally(() => clearInterval(alive));
+                closed ??= server.close().finally(() => {
+                    resolvers.endSubscriptions();
+                    clearInterval(alive);
+                });
                 return closed;
             },
         };
@@ -58,7 +67,7 @@ export async function createServer(options = {}) {
 
 /** The generated schema in SDL, without starting a server. */
 export async function printSchema(options = {}) {
-    const input = nativeInput(options);
+    const { input } = nativeInput(options);
     const alive = setInterval(() => {}, 2 ** 30);
     try {
         return await loadNative().printSchema(...input);
@@ -78,12 +87,14 @@ function nativeInput({ plugins, ...options }) {
         custom.set(plugin.name, plugin);
         return plugin.name;
     });
-    return [
+    const resolvers = new Resolvers(custom);
+    const input = [
         ["rustgraphile", ...commandLine({ ...options, plugins: names })],
         JSON.stringify([...custom.values()].map(describe)),
         hookCaller(custom),
-        resolverCaller(custom),
+        (call, request) => resolvers.call(JSON.parse(call), request),
     ];
+    return { input, resolvers };
 }
 
 /** `{ databaseUrl: "…", watch: true }` as `["--database-url=…", "--watch"]`. */
@@ -99,25 +110,42 @@ function commandLine(options) {
 }
 
 function describe(plugin) {
-    const known = ["name", "typeDefs", "queryFields", "objectFields", ...HOOKS];
+    const known = ["name", "typeDefs", ...Object.values(ROOT_FIELDS), "objectFields", "filterOperators", "orderBy", ...HOOKS];
     const unknown = Object.keys(plugin).find((key) => !known.includes(key));
     if (unknown) throw new TypeError(`plugin \`${plugin.name}\` has an unknown property \`${unknown}\``);
-    const fields = (definitions) =>
-        Object.entries(definitions ?? {}).map(([name, field]) => describeField(plugin, name, field));
+    const fields = (definitions, resolver = "resolve") =>
+        Object.entries(definitions ?? {}).map(([name, field]) => describeField(plugin, name, field, resolver));
     return {
         name: plugin.name,
         hooks: HOOKS.filter((hook) => plugin[hook]),
         typeDefs: plugin.typeDefs,
         queryFields: fields(plugin.queryFields),
+        mutationFields: fields(plugin.mutationFields),
+        subscriptionFields: fields(plugin.subscriptionFields, "subscribe"),
         objectFields: Object.fromEntries(
             Object.entries(plugin.objectFields ?? {}).map(([table, definitions]) => [table, fields(definitions)]),
+        ),
+        filterOperators: Object.entries(plugin.filterOperators ?? {}).map(([name, { types, sql, value }]) => ({
+            name,
+            types,
+            sql,
+            text: value === "text",
+        })),
+        orderBy: Object.entries(plugin.orderBy ?? {}).flatMap(([table, values]) =>
+            Object.entries(values).map(([name, keys]) => ({ table, name, keys: keys.map(describeKey) })),
         ),
     };
 }
 
-function describeField(plugin, name, field) {
-    if (typeof field?.resolve !== "function") {
-        throw new TypeError(`plugin \`${plugin.name}\`: field \`${name}\` has no \`resolve\` function`);
+function describeKey(key) {
+    return typeof key === "string"
+        ? { column: key, descending: false }
+        : { column: key.column, descending: key.descending ?? false };
+}
+
+function describeField(plugin, name, field, resolver) {
+    if (typeof field?.[resolver] !== "function") {
+        throw new TypeError(`plugin \`${plugin.name}\`: field \`${name}\` has no \`${resolver}\` function`);
     }
     const args = Object.entries(field.args ?? {}).map(([arg, type]) => `${arg}: ${type}`);
     return {
@@ -165,26 +193,30 @@ function checkHookResult(hook, value) {
     }
 }
 
-/** Runs one resolver. Errors are returned, to keep their `extensions`. */
-function resolverCaller(plugins) {
-    return async (json, queries) => {
+/** Runs the resolvers and subscriptions of a server. Errors are returned, to keep their `extensions`. */
+class Resolvers {
+    #plugins;
+    /** The running subscriptions, by id. */
+    #subscriptions = new Map();
+
+    constructor(plugins) {
+        this.#plugins = plugins;
+    }
+
+    async call(call, request) {
         try {
-            const { plugin: name, table, field, row, args, role, claims, ip } = JSON.parse(json);
-            const plugin = plugins.get(name);
-            const fields = table === null ? plugin.queryFields : plugin.objectFields[table];
-            const context = {
-                role: role ?? undefined,
-                claims: claims ?? {},
-                ip: ip ?? undefined,
-                query: (sql, params = []) => {
-                    const rows = runQuery(queries, sql, params);
-                    // A query that nobody waits for fails when its resolver ends. That must not stop the process.
-                    rows.catch(() => {});
-                    return rows;
-                },
-            };
-            const value = await fields[field].resolve(row ?? {}, args, context);
-            return stringify({ value });
+            switch (call.step) {
+                case undefined:
+                    return stringify({ value: await this.#field(call).resolve(call.row ?? {}, call.args, context(call, request)) });
+                case "subscribe":
+                    await this.#subscribe(call, request);
+                    return "{}";
+                case "next":
+                    return stringify(await this.#next(call.id));
+                default:
+                    this.#end(call.id);
+                    return "{}";
+            }
         } catch (error) {
             const extensions = error?.extensions;
             return stringify({
@@ -192,11 +224,83 @@ function resolverCaller(plugins) {
                 extensions: typeof extensions === "object" && extensions !== null ? extensions : {},
             });
         }
+    }
+
+    endSubscriptions() {
+        for (const id of this.#subscriptions.keys()) this.#end(id);
+    }
+
+    #field({ plugin: name, on, field }) {
+        const plugin = this.#plugins.get(name);
+        const fields = Object.hasOwn(ROOT_FIELDS, on) ? plugin[ROOT_FIELDS[on]] : plugin.objectFields[on];
+        return fields[field];
+    }
+
+    async #subscribe(call, request) {
+        const controller = new AbortController();
+        const ended = new Promise((resolve) => {
+            controller.signal.addEventListener("abort", () => resolve({ done: true }), { once: true });
+        });
+        const subscription = { controller, ended, iterator: undefined };
+        // Registered first: the client may leave while `subscribe` runs.
+        this.#subscriptions.set(call.id, subscription);
+        const items = await this.#field(call).subscribe(call.args, {
+            ...context(call, request),
+            signal: controller.signal,
+            rowChanges: (table) => rowChanges(request.rowChanges(table)),
+        });
+        const iterator = items?.[Symbol.asyncIterator]?.() ?? items?.[Symbol.iterator]?.();
+        if (!iterator) throw new TypeError("`subscribe` must return an async iterable");
+        subscription.iterator = iterator;
+        if (controller.signal.aborted) release(iterator);
+    }
+
+    async #next(id) {
+        const subscription = this.#subscriptions.get(id);
+        if (!subscription) return { done: true };
+        const next = Promise.resolve(subscription.iterator.next());
+        // It may still fail after the subscription has ended, with nobody left to tell.
+        next.catch(() => {});
+        const { done, value } = await Promise.race([next, subscription.ended]);
+        return done ? { done: true } : { value };
+    }
+
+    #end(id) {
+        const subscription = this.#subscriptions.get(id);
+        if (!subscription) return;
+        this.#subscriptions.delete(id);
+        subscription.controller.abort();
+        if (subscription.iterator) release(subscription.iterator);
+    }
+}
+
+/** Lets an iterator clean up. Its errors have nobody left to go to. */
+function release(iterator) {
+    try {
+        Promise.resolve(iterator.return?.()).catch(() => {});
+    } catch {}
+}
+
+function context({ role, claims, ip }, request) {
+    return {
+        role: role ?? undefined,
+        claims: claims ?? {},
+        ip: ip ?? undefined,
+        query: (sql, params = []) => {
+            const rows = runQuery(request, sql, params);
+            // A query that nobody waits for fails when its resolver ends. That must not stop the process.
+            rows.catch(() => {});
+            return rows;
+        },
     };
 }
 
-async function runQuery(queries, sql, params) {
-    const { rows, error } = JSON.parse(await queries.run(sql, stringify(params)));
+async function* rowChanges(changes) {
+    for (let change = await changes.next(); change; change = await changes.next()) yield JSON.parse(change);
+}
+
+async function runQuery(request, sql, params) {
+    const { rows, error } = JSON.parse(await request.query(sql, stringify(params)));
     if (error) throw new DatabaseError(error);
     return rows;
 }

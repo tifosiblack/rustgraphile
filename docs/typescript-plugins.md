@@ -118,6 +118,9 @@ const profiles = definePlugin({
 - `typeDefs` declares types for your fields. Their fields read the object that the resolver returns.
 - A field cannot return a generated type, such as `User`.
 
+`mutationFields` and `subscriptionFields` add fields to the other two root types. See [Mutations](#mutations) and
+[Subscriptions](#subscriptions).
+
 A field on a table's type is resolved once per row. A resolver that runs SQL therefore runs one statement per row; prefer
 a [computed column](smart-tags.md) in SQL for long lists.
 
@@ -126,7 +129,8 @@ a [computed column](smart-tags.md) in SQL for long lists.
 The third argument of a resolver has:
 
 - `query(sql, params)`, which runs a `SELECT` with the connection, role and claims of the request. Row-level security
-  applies as it does to generated fields. The statement cannot write, and a failed one leaves the request usable.
+  applies as it does to generated fields. Only [mutations](#mutations) can write. A failed statement leaves the request
+  usable.
 - `role`, `claims` and `ip`: the PostgreSQL role, the verified claims of the token, and the client's address.
 
 `$1`, `$2` and so on stand for the parameters. Arrays are sent as PostgreSQL arrays and objects as JSON. Rows come back as
@@ -139,12 +143,106 @@ Await every query before the resolver returns: the connection goes back to the r
 The message of an error that a resolver throws is sent to the client, with its `extensions` if it has any. Catch the
 errors whose message should stay private. A failed `query` throws a `DatabaseError` with the SQLSTATE in `code`.
 
+## Mutations
+
+`mutationFields` adds fields to `Mutation`. They are declared like the others, and their `query` can write:
+
+```ts
+const tags = definePlugin({
+  name: "tags",
+  typeDefs: `
+    input AddTagInput { name: String! }
+    type AddTagPayload { id: Int! name: String! }
+  `,
+  mutationFields: {
+    addTag: defineField({
+      type: "AddTagPayload!",
+      args: { input: "AddTagInput!" },
+      async resolve(_row, { input }, { query }) {
+        const [tag] = await query("insert into tags (name) values ($1) returning id, name", [input.name]);
+        return tag;
+      },
+    }),
+  },
+});
+```
+
+- `query` returns the rows of the `RETURNING` clause, or an empty array without one. Row-level security and the
+  privileges of the role apply.
+- The request is one transaction. When a resolver throws, or any other field of the mutation fails, everything the request
+  wrote is rolled back. A failed statement whose error you catch undoes only itself.
+- What a resolver does outside the database, such as sending an email, is not rolled back, and happens before the commit.
+- A statement cannot start with a `WITH` that itself contains an `INSERT`, `UPDATE` or `DELETE`. Run the statements one
+  after the other instead.
+- Mutations go over HTTP. One sent over the WebSocket has no transaction, so its writes are refused.
+
+## Subscriptions
+
+`subscriptionFields` adds fields to `Subscription`, served over WebSocket at `/graphql/ws`. They need the option
+`subscriptions: true`, which also installs a trigger on every exposed table with a primary key, to report its changes. In place of
+`resolve`, a field has `subscribe`, which returns the items to send. An async generator is the simplest:
+
+```ts
+import { createServer, defaultPlugins, definePlugin, defineSubscription } from "rustgraphile";
+
+const live = definePlugin({
+  name: "live",
+  typeDefs: "type PostEvent { operation: String! title: String! }",
+  subscriptionFields: {
+    postChanged: defineSubscription({
+      type: "PostEvent!",
+      async *subscribe(_args, { rowChanges, query }) {
+        for await (const { operation, primaryKey } of rowChanges("posts")) {
+          const [post] = await query<{ title: string }>("select title from posts where id = $1", [primaryKey.id]);
+          if (post) yield { operation, title: post.title };
+        }
+      },
+    }),
+  },
+});
+
+await createServer({ subscriptions: true, plugins: [...defaultPlugins, live] });
+```
+
+The context has `query`, which cannot write, `role`, `claims` and `ip`, and also:
+
+- `rowChanges(table)`, which follows the inserts and updates of a table. It gives only rows that the subscriber's role can
+  see, and therefore never reports a delete.
+- `signal`, an `AbortSignal` that is aborted when the subscription ends. Use it to stop a timer or another source.
+
+When the client unsubscribes or leaves, or the server closes, the generator's `finally` blocks run. An error that
+`subscribe` throws is sent to the client and ends the subscription.
+
+## Filters and sorting
+
+`filterOperators` adds operators to the [filter](plugins.md) inputs, and `orderBy` adds values to the `orderBy` of a table:
+
+```ts
+const lists = definePlugin({
+  name: "lists",
+  filterOperators: {
+    matchesRegex: { types: ["String"], sql: "{column} ~ {value}", value: "text" },
+    divisibleBy: { types: ["Int", "BigInt"], sql: "{column} % nullif({value}, 0) = 0" },
+  },
+  orderBy: {
+    users: { NEWEST_FIRST: [{ column: "created_at", descending: true }, "id"] },
+  },
+});
+```
+
+They are used as `allUsers(filter: { username: { matchesRegex: "^a" } }, orderBy: NEWEST_FIRST)`, and PostgreSQL does the
+work: no TypeScript runs with the request.
+
+- `types` lists the GraphQL scalars whose columns get the operator.
+- In `sql`, `{column}` stands for the column and `{value}` for the client's value, which is sent as a parameter. The rest is
+  trusted SQL, so never build it from user input.
+- `value: "text"` makes the operator take a `String`. By default it takes a value of the column's type.
+- The keys of an `orderBy` value are SQL column names, ascending unless `descending` is set.
+
 ## Limits
 
 - TypeScript runs on the main thread, so a resolver that computes for long delays the others, and the schema builds.
 - A resolver that never ends holds its database connection. Set `requestTimeoutMs` to bound it.
-- Mutations, subscriptions, filter operators and `orderBy` values cannot be added from TypeScript yet. Write them
-  [in Rust](plugins.md#writing-a-plugin).
 - Graphile and PostGraphile plugins do not run, since they rely on Graphile's internals.
 - Prebuilt modules exist for Linux x64 (glibc and musl), Linux arm64 (glibc), macOS and Windows x64. On another platform,
   build `rustgraphile-node` and set `RUSTGRAPHILE_NATIVE` to the path of the library, renamed to end in `.node`.

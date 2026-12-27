@@ -4,7 +4,7 @@
 
 use async_graphql::dynamic::{
     Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface, InterfaceField, Object,
-    ResolverContext, Scalar, Type, TypeRef, Union,
+    ResolverContext, Scalar, SubscriptionField, SubscriptionFieldFuture, Type, TypeRef, Union,
 };
 use async_graphql::parser::types::{
     BaseType, FieldDefinition, InputValueDefinition, Type as SdlType, TypeDefinition, TypeKind,
@@ -28,23 +28,9 @@ pub fn field_from_sdl<F>(definition: &str, resolver: F) -> Result<Field, String>
 where
     F: for<'a> Fn(ResolverContext<'a>) -> FieldFuture<'a> + Send + Sync + 'static,
 {
-    let document = async_graphql::parser::parse_schema(format!("type Query {{ {definition} }}"))
-        .map_err(|err| err.to_string())?;
-    let [TypeSystemDefinition::Type(ty)] = document.definitions.as_slice() else {
-        return Err("expected one field definition".to_owned());
-    };
-    let TypeKind::Object(object) = &ty.node.kind else {
-        return Err("expected one field definition".to_owned());
-    };
-    let [field] = object.fields.as_slice() else {
-        return Err("expected one field definition".to_owned());
-    };
-    let field = &field.node;
-    let mut out = Field::new(
-        field.name.node.to_string(),
-        type_ref(&field.ty.node),
-        resolver,
-    );
+    let field = field_definition(definition)?;
+    let ty = type_ref(&field.ty.node);
+    let mut out = Field::new(field.name.node.to_string(), ty, resolver);
     for argument in &field.arguments {
         out = out.argument(input_field(&argument.node));
     }
@@ -52,6 +38,39 @@ where
         out = out.description(d.node.clone());
     }
     Ok(out)
+}
+
+/// Like [`field_from_sdl`], for a field of the `Subscription` root.
+pub fn subscription_field_from_sdl<F>(
+    definition: &str,
+    resolver: F,
+) -> Result<SubscriptionField, String>
+where
+    F: for<'a> Fn(ResolverContext<'a>) -> SubscriptionFieldFuture<'a> + Send + Sync + 'static,
+{
+    let field = field_definition(definition)?;
+    let ty = type_ref(&field.ty.node);
+    let mut out = SubscriptionField::new(field.name.node.to_string(), ty, resolver);
+    for argument in &field.arguments {
+        out = out.argument(input_field(&argument.node));
+    }
+    if let Some(d) = &field.description {
+        out = out.description(d.node.clone());
+    }
+    Ok(out)
+}
+
+/// Parses the definition of exactly one field.
+fn field_definition(definition: &str) -> Result<FieldDefinition, String> {
+    let document = async_graphql::parser::parse_schema(format!("type Query {{ {definition} }}"))
+        .map_err(|err| err.to_string())?;
+    if let [TypeSystemDefinition::Type(ty)] = document.definitions.as_slice()
+        && let TypeKind::Object(object) = &ty.node.kind
+        && let [field] = object.fields.as_slice()
+    {
+        return Ok(field.node.clone());
+    }
+    Err("expected one field definition".to_owned())
 }
 
 fn convert(definition: &TypeDefinition) -> Result<Type, String> {

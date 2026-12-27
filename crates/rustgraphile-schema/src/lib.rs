@@ -30,8 +30,8 @@ pub use rate_limits::{ClientInfo, Limit, RateLimitsOptions, ensure_table};
 pub use uploads::{StoreFuture, UploadStore, UploadedFile};
 
 pub use order::{CustomOrderBy, OrderByPlugin, OrderValue};
-pub use plugin::{RequestAuth, json_result, query_json, required_row};
-pub use sdl::{field_from_sdl, types_from_sdl};
+pub use plugin::{RequestAuth, execute_json, json_result, query_json, required_row};
+pub use sdl::{field_from_sdl, subscription_field_from_sdl, types_from_sdl};
 pub use subscriptions::{RowChange, change_is_visible};
 
 /// The crates a plugin is written against, re-exported so that a plugin crate uses the same versions.
@@ -106,6 +106,12 @@ pub trait Plugin: Send + Sync + std::fmt::Debug {
     /// Extra root `Query` fields. They are added after the generated ones and must not
     /// reuse their names.
     fn query_fields(&self, _model: &Model) -> Vec<Field> {
+        Vec::new()
+    }
+
+    /// Extra root `Mutation` fields, with the same rules as [`query_fields`](Plugin::query_fields).
+    /// The server runs each mutation request in one transaction, which an error rolls back.
+    fn mutation_fields(&self, _model: &Model) -> Vec<Field> {
         Vec::new()
     }
 
@@ -358,6 +364,11 @@ pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema
         mutation_fields.extend(parts.fields);
         mutation_inputs.extend(parts.inputs);
         mutation_payloads.extend(parts.payloads);
+    }
+    for plugin in &options.plugins {
+        let fields = plugin.mutation_fields(&model);
+        plugin_extensions |= !fields.is_empty();
+        mutation_fields.extend(fields);
     }
     let mutation_name: Option<&str> = (!mutation_fields.is_empty()).then_some("Mutation");
     let mut mutation = Object::new("Mutation");

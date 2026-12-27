@@ -5,6 +5,7 @@
 mod hooks;
 mod plugin;
 mod resolve;
+mod subscribe;
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -49,7 +50,7 @@ fn prepare(
         .with_writer(std::io::stderr)
         .try_init();
     let options = Options::try_parse_from(args).map_err(failed)?;
-    let plugins = plugin::load(plugins, hook, resolve).map_err(failed)?;
+    let plugins = plugin::load(plugins, &options.serve, hook, resolve).map_err(failed)?;
     Ok((options.serve, plugins))
 }
 

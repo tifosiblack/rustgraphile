@@ -27,7 +27,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use deadpool_postgres::{Manager, Object, Pool};
 use rustgraphile_schema::{ClientInfo, Database, QueryBatch, RequestAuth, UploadCount};
 use serde::Deserialize;
@@ -153,17 +153,28 @@ pub async fn serve(state: AppState, addr: SocketAddr) -> std::io::Result<()> {
     .await
 }
 
-/// Serves on `listener` until `shutdown` completes, then finishes in-flight requests.
+/// Ends when the server shuts down. axum waits for requests, and neither waits for WebSockets nor
+/// closes them.
+#[derive(Clone)]
+struct Closing(tokio::sync::watch::Receiver<bool>);
+
+/// Serves on `listener` until `shutdown` completes, then finishes in-flight requests and closes the
+/// WebSockets.
 pub async fn serve_on(
     state: AppState,
     listener: tokio::net::TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let (close, closing) = tokio::sync::watch::channel(false);
+    let app = router(state).layer(Extension(Closing(closing)));
     axum::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown)
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        let _ = close.send(true);
+    })
     .await
 }
 
@@ -470,19 +481,33 @@ fn quote_literal(value: &str) -> String {
 /// cannot set headers on a WebSocket, and its subscriptions run as the connection's role.
 async fn graphql_ws(
     State(state): State<Arc<AppState>>,
+    closing: Option<Extension<Closing>>,
     protocol: GraphQLProtocol,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let schema = state.schema.load_full().as_ref().clone();
     upgrade
         .protocols(ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |stream| {
-            GraphQLWebSocket::new(stream, schema, protocol)
+        .on_upgrade(move |stream| async move {
+            let serving = GraphQLWebSocket::new(stream, schema, protocol)
                 .on_connection_init(move |payload| {
                     let state = state.clone();
                     async move { subscriber_data(&state, payload).await }
                 })
-                .serve()
+                .serve();
+            let closed = async {
+                match closing {
+                    // An error means that the server is gone, which is a shutdown too.
+                    Some(Extension(Closing(mut closing))) => {
+                        let _ = closing.wait_for(|closing| *closing).await;
+                    }
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = serving => {}
+                () = closed => {}
+            }
         })
 }
 

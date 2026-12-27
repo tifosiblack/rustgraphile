@@ -7,6 +7,7 @@ import {
     defaultPlugins,
     defineField,
     definePlugin,
+    defineSubscription,
     printSchema,
 } from "../../../packages/rustgraphile/src/index.mjs";
 import type { Plugin, Server, ServerOptions } from "../../../packages/rustgraphile/src/index.mjs";
@@ -347,6 +348,244 @@ test("a resolver that never ends stops at the request timeout", async () => {
     });
 });
 
+const writer = definePlugin({
+    name: "writer",
+    typeDefs: `
+        input TagInput { name: String! }
+        type TagPayload { id: Int! name: String! }
+    `,
+    mutationFields: {
+        addTag: defineField({
+            type: "TagPayload!",
+            args: { input: "TagInput!", fail: "Boolean = false" },
+            async resolve(_row, { input, fail }, { query }) {
+                const [tag] = await query("insert into tags (name) values ($1) returning id, name", [input.name]);
+                if (fail) throw new Error("changed my mind");
+                return tag;
+            },
+        }),
+        juggleTags: defineField({
+            type: "JSON!",
+            async resolve(_row, _args, { query }) {
+                await Promise.all(["x1", "x2", "x3"].map((name) => query("insert into tags (name) values ($1)", [name])));
+                const duplicate = await query("insert into tags (name) values ('x1')").catch((error) => error);
+                const updated = await query("update tags set name = name || '!' where name like 'x_' returning name");
+                const none = await query("delete from tags where name like 'x_!'");
+                return { constraint: duplicate.constraint, updated: updated.length, none };
+            },
+        }),
+        removeTag: defineField({
+            type: "Int!",
+            args: { name: "String!" },
+            resolve: async (_row, { name }, { query }) =>
+                (await query("delete from tags where name = $1 returning id", [name])).length,
+        }),
+    },
+});
+
+test("mutations write in the transaction of the request", async () => {
+    await serving({ ...withPlugin(writer), defaultRole: undefined }, async (server) => {
+        const names = async () =>
+            (await query(server, "{ allTags { nodes { name } } }")).data.allTags.nodes.map((tag: any) => tag.name);
+        const before = await names();
+        const failed = await query(server, `mutation { addTag(input: { name: "ts" }, fail: true) { id } }`);
+        assert.equal(failed.errors?.[0]?.message, "changed my mind");
+        assert.deepEqual(await names(), before);
+        // One failed field undoes the others.
+        await query(server, `mutation { a: addTag(input: { name: "ts" }) { id } b: addTag(input: { name: "tt" }, fail: true) { id } }`);
+        assert.deepEqual(await names(), before);
+
+        const added = await query(server, `mutation { addTag(input: { name: "ts" }) { name } }`);
+        assert.deepEqual(added, { data: { addTag: { name: "ts" } } });
+        assert.deepEqual(await names(), [...before, "ts"]);
+        assert.deepEqual(await query(server, `mutation { removeTag(name: "ts") }`), { data: { removeTag: 1 } });
+        assert.deepEqual(await query(server, "mutation { juggleTags }"), {
+            data: { juggleTags: { constraint: "tags_name_key", updated: 3, none: [] } },
+        });
+        assert.deepEqual(await names(), before);
+    });
+    await serving(withPlugin(writer), async (server) => {
+        const denied = await query(server, `mutation { addTag(input: { name: "ts" }) { name } }`);
+        assert.match(denied.errors?.[0]?.message ?? "", /permission denied/);
+    });
+});
+
+test("filter operators and orderBy values", async () => {
+    const plugin = definePlugin({
+        name: "lists",
+        filterOperators: {
+            matchesRegex: { types: ["String"], sql: "{column} ~ {value}", value: "text" },
+            divisibleBy: { types: ["Int", "BigInt"], sql: "{column} % nullif({value}, 0) = 0" },
+        },
+        orderBy: {
+            users: { USERNAME_BACKWARDS: [{ column: "username", descending: true }, "id"] },
+        },
+    });
+    for (const plugins of [
+        [...defaultPlugins, plugin],
+        [plugin, ...defaultPlugins],
+    ]) {
+        await serving({ plugins }, async (server) => {
+            const names = async (args: string) =>
+                (await query(server, `{ allUsers(${args}) { nodes { username } } }`)).data.allUsers.nodes.map(
+                    (user: any) => user.username,
+                );
+            assert.deepEqual(await names(`filter: { username: { matchesRegex: "^[ag]" } }`), ["ada", "grace"]);
+            assert.deepEqual(await names("filter: { rowId: { divisibleBy: 2, lessThan: 4 } }"), ["linus"]);
+            assert.deepEqual(
+                await names("orderBy: USERNAME_BACKWARDS, filter: { rowId: { lessThan: 4 } }"),
+                ["linus", "grace", "ada"],
+            );
+        });
+    }
+});
+
+/** A `graphql-transport-ws` client. */
+async function connect(server: Server, token?: string) {
+    const socket = new WebSocket(server.url.replace("http", "ws") + "/ws", "graphql-transport-ws");
+    const received: any[] = [];
+    let wake = () => {};
+    socket.onmessage = ({ data }) => {
+        received.push(JSON.parse(String(data)));
+        wake();
+    };
+    await new Promise((done, failed) => {
+        socket.onopen = done;
+        socket.onerror = failed;
+    });
+    const send = (message: unknown) => socket.send(JSON.stringify(message));
+    const next = async (): Promise<any> => {
+        const deadline = Date.now() + 5_000;
+        while (received.length === 0) {
+            assert.ok(Date.now() < deadline, "no message in time");
+            await new Promise<void>((done) => {
+                wake = done;
+                setTimeout(done, 100);
+            });
+        }
+        return received.shift();
+    };
+    send({ type: "connection_init", payload: token ? { Authorization: `Bearer ${token}` } : {} });
+    assert.equal((await next()).type, "connection_ack");
+    return {
+        subscribe: (id: string, text: string) => send({ id, type: "subscribe", payload: { query: text } }),
+        complete: (id: string) => send({ id, type: "complete" }),
+        next,
+        received,
+        close: () => socket.close(),
+        closed: new Promise<void>((done) => {
+            socket.onclose = () => done();
+        }),
+    };
+}
+
+async function eventually(check: () => boolean): Promise<void> {
+    for (let i = 0; i < 100 && !check(); i++) await new Promise((done) => setTimeout(done, 20));
+    assert.ok(check(), "did not happen in time");
+}
+
+test("subscriptions send items, errors and row changes", async () => {
+    const ended: string[] = [];
+    let last: Awaited<ReturnType<typeof connect>> | undefined;
+    const plugin = definePlugin({
+        name: "live",
+        typeDefs: "type PostEvent { operation: String! title: String! }",
+        subscriptionFields: {
+            countTo: defineSubscription({
+                type: "Int",
+                args: { n: "Int!" },
+                async *subscribe({ n }, { query }) {
+                    for (let i = 1; i <= n; i++) {
+                        const [row] = await query<{ i: number }>("select $1::int as i", [i]);
+                        yield row?.i;
+                    }
+                    yield null;
+                },
+            }),
+            failing: defineSubscription({
+                type: "Int!",
+                async *subscribe() {
+                    yield 1;
+                    throw new Error("no more");
+                },
+            }),
+            postChanged: defineSubscription({
+                type: "PostEvent!",
+                async *subscribe(_args, { rowChanges, query, signal }) {
+                    signal.addEventListener("abort", () => ended.push("signal"));
+                    try {
+                        for await (const { operation, primaryKey } of rowChanges("posts")) {
+                            const [post] = await query("select title from posts where id = $1", [primaryKey.id]);
+                            yield { operation, ...post };
+                        }
+                    } finally {
+                        ended.push("finally");
+                    }
+                },
+            }),
+            wrongTable: defineSubscription({ type: "Int", subscribe: (_args, { rowChanges }) => rowChanges("nope") as any }),
+        },
+    });
+    const admin = definePlugin({
+        name: "admin",
+        mutationFields: {
+            touch: defineField({
+                type: "Int!",
+                args: { id: "Int!" },
+                resolve: async (_row, { id }, { query }) =>
+                    (await query("update posts set title = title where id = $1 returning id", [id])).length,
+            }),
+        },
+    });
+    const options = { plugins: [...defaultPlugins, plugin, admin], subscriptions: true, jwtSecret, defaultRole: undefined };
+    await serving(options, async (server) => {
+        const client = await connect(server, sign({ role: "rustgraphile_user", user_id: 1 }));
+        client.subscribe("a", "subscription { countTo(n: 2) }");
+        for (const value of [1, 2, null]) {
+            assert.deepEqual(await client.next(), { type: "next", id: "a", payload: { data: { countTo: value } } });
+        }
+        assert.deepEqual(await client.next(), { type: "complete", id: "a" });
+
+        client.subscribe("b", "subscription { failing }");
+        assert.deepEqual((await client.next()).payload.data, { failing: 1 });
+        assert.match(JSON.stringify(await client.next()), /no more/);
+        assert.equal((await client.next()).type, "complete");
+
+        client.subscribe("c", "subscription { wrongTable }");
+        assert.match(JSON.stringify(await client.next()), /`nope` is not a table/);
+        assert.equal((await client.next()).type, "complete");
+
+        client.subscribe("d", "subscription { postChanged { operation title } }");
+        await new Promise((done) => setTimeout(done, 300));
+        // Post 3 belongs to someone else, so Ada's subscription must not report it.
+        for (const id of [3, 1]) {
+            assert.deepEqual(await query(server, `mutation { touch(id: ${id}) }`), { data: { touch: 1 } });
+        }
+        assert.deepEqual(await client.next(), {
+            type: "next",
+            id: "d",
+            payload: { data: { postChanged: { operation: "UPDATE", title: "Analytical engines" } } },
+        });
+        client.complete("d");
+        await eventually(() => ended.length === 2);
+
+        // A client that leaves, and a server that closes, end the subscriptions too.
+        ended.length = 0;
+        client.subscribe("e", "subscription { postChanged { title } }");
+        await new Promise((done) => setTimeout(done, 200));
+        client.close();
+        await eventually(() => ended.length === 2);
+        ended.length = 0;
+        last = await connect(server);
+        last.subscribe("f", "subscription { postChanged { title } }");
+        await new Promise((done) => setTimeout(done, 200));
+    });
+    await last?.closed;
+    // Without `complete`, a client knows that it can reconnect and subscribe again.
+    assert.deepEqual(last?.received, []);
+    await eventually(() => ended.length === 2);
+});
+
 test("mistakes fail the start with their reason", async () => {
     const field = defineField({ type: "Int", resolve: () => 1 });
     const cases: [ServerOptions, RegExp][] = [
@@ -368,12 +607,27 @@ test("mistakes fail the start with their reason", async () => {
         [withPlugin({ name: "p", queryFields: { x: { ...field, type: "Nope" } } }), /Nope/],
         [withPlugin({ name: "p", typeDefs: "type User { id: Int }" }), /declares type `User`/],
         [withPlugin({ name: "p", queryFields: { allUsers: field } }), /Field `allUsers` already exists/],
-        [withPlugin({ name: "p", objectFields: { nope: { x: field } } }), /adds fields to `nope`/],
+        [withPlugin({ name: "p", objectFields: { nope: { x: field } } }), /extends `nope`/],
         [withPlugin({ name: "p", objectFields: { users: { username: field } } }), /adds field `username` to `User`/],
         [
             withPlugin({ name: "p", objectFields: { users: { x: { ...field, requires: ["nope"] } } } }),
             /reads column `nope`/,
         ],
+        [withPlugin({ name: "p", mutationFields: { createUser: field } }), /Field `createUser` already exists/],
+        [
+            withPlugin({ name: "p", subscriptionFields: { x: { type: "Int", subscribe: async function* () {} } } }),
+            /need the option `subscriptions: true`/,
+        ],
+        [withPlugin({ name: "p", subscriptionFields: { x: field as any } }), /field `x` has no `subscribe`/],
+        [
+            withPlugin({ name: "p", filterOperators: { equalTo: { types: ["Int"], sql: "{column} = {value}" } } }),
+            /`equalTo` already exists for `Int`/,
+        ],
+        [withPlugin({ name: "p", filterOperators: { x: { types: ["Int"], sql: "true" } } }), /does not use `{column}`/],
+        [withPlugin({ name: "p", filterOperators: { x: { types: ["Nope" as any], sql: "{column}" } } }), /`Nope` is not a/],
+        [{ plugins: [{ name: "p", filterOperators: { x: { types: ["Int"], sql: "{column} = 1" } } }] }, /need the plugin `filter`/],
+        [withPlugin({ name: "p", orderBy: { nope: { X: ["id"] } } }), /extends `nope`/],
+        [withPlugin({ name: "p", orderBy: { users: { X: ["nope"] } } }), /sorts `UserOrderBy.X` by `nope`/],
         [withPlugin({ name: "filter" }), /name of a built-in plugin/],
         [{ plugins: [{ name: "p" }, { name: "p" }] }, /listed twice/],
         [{ plugins: ["nope" as any] }, /unknown plugin `nope`/],
