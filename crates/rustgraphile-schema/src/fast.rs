@@ -13,7 +13,7 @@
 //! position) leaves the field to async-graphql, so errors and their paths are unchanged.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_graphql::dynamic::{FieldValue, ResolverContext, TypeRef};
@@ -192,7 +192,8 @@ pub(crate) fn complete_list<'a>(
         projections: &state.projections,
         fragments: &ctx.ctx.query_env.fragments,
     };
-    let completed = complete(&env, &ty, value, &ctx.ctx.item.node.selection_set.node)?;
+    let plan = plan(&env, &ty, &ctx.ctx.item.node.selection_set.node);
+    let completed = complete(plan.ty, &plan.shape, value)?;
     state.put(key, Slot::Done(completed));
     Some(FieldValue::list(Vec::<FieldValue>::new()))
 }
@@ -202,45 +203,71 @@ struct Env<'a> {
     fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
 }
 
-/// `value` completed as a `ty` with `selection`, as async-graphql would, or `None` when the pass
-/// does not handle it.
-fn complete(env: &Env<'_>, ty: &TypeRef, value: &Value, selection: &SelectionSet) -> Option<Value> {
+/// How to complete the values of a field: its type, and the fields its selection reads. The
+/// selection is resolved once per list rather than once per row.
+struct Plan<'a> {
+    ty: &'a TypeRef,
+    shape: Shape<'a>,
+}
+
+enum Shape<'a> {
+    /// A scalar, an enum or a JSON value, which serializes as it is.
+    Leaf,
+    Object {
+        fields: Vec<PlannedField<'a>>,
+        /// Two fields share a response key, so their values merge.
+        repeated: bool,
+    },
+    /// A selection the pass does not handle. A null still completes.
+    Unhandled,
+}
+
+struct PlannedField<'a> {
+    key: Name,
+    source: Source<'a>,
+}
+
+enum Source<'a> {
+    TypeName(&'a str),
+    Row(Plan<'a>),
+}
+
+fn plan<'a>(env: &Env<'a>, ty: &'a TypeRef, selection: &'a SelectionSet) -> Plan<'a> {
+    let shape = if selection.items.is_empty() {
+        Shape::Leaf
+    } else {
+        plan_object(env, named(ty), selection).unwrap_or(Shape::Unhandled)
+    };
+    Plan { ty, shape }
+}
+
+fn named(ty: &TypeRef) -> &str {
     match ty {
-        TypeRef::NonNull(inner) => match value {
-            Value::Null => None,
-            _ => complete(env, inner, value, selection),
-        },
-        TypeRef::List(inner) => match value {
-            Value::Null => Some(Value::Null),
-            Value::List(items) => items
-                .iter()
-                .map(|item| complete(env, inner, item, selection))
-                .collect::<Option<Vec<_>>>()
-                .map(Value::List),
-            _ => None,
-        },
-        TypeRef::Named(name) => match value {
-            Value::Null => Some(Value::Null),
-            // Scalars, enums and JSON values serialize as they are.
-            _ if selection.items.is_empty() => Some(value.clone()),
-            Value::Object(row) => {
-                let fields = env.projections.objects.get(name.as_ref())?;
-                let mut out = IndexMap::with_capacity(selection.items.len());
-                collect(env, name, fields, row, selection, &mut out)?;
-                Some(Value::Object(out))
-            }
-            _ => None,
-        },
+        TypeRef::NonNull(inner) | TypeRef::List(inner) => named(inner),
+        TypeRef::Named(name) => name,
     }
 }
 
-fn collect(
-    env: &Env<'_>,
-    type_name: &str,
-    fields: &HashMap<String, TypeRef>,
-    row: &IndexMap<Name, Value>,
-    selection: &SelectionSet,
-    out: &mut IndexMap<Name, Value>,
+fn plan_object<'a>(
+    env: &Env<'a>,
+    type_name: &'a str,
+    selection: &'a SelectionSet,
+) -> Option<Shape<'a>> {
+    let types = env.projections.objects.get(type_name)?;
+    let mut fields = Vec::with_capacity(selection.items.len());
+    collect(env, type_name, types, selection, &mut fields)?;
+    let mut keys = HashSet::with_capacity(fields.len());
+    let repeated = !fields.iter().all(|field| keys.insert(field.key.as_str()));
+    Some(Shape::Object { fields, repeated })
+}
+
+/// Adds the fields of `selection` to `out`, or returns `None` when the pass does not handle one.
+fn collect<'a>(
+    env: &Env<'a>,
+    type_name: &'a str,
+    types: &'a HashMap<String, TypeRef>,
+    selection: &'a SelectionSet,
+    out: &mut Vec<PlannedField<'a>>,
 ) -> Option<()> {
     for item in &selection.items {
         match &item.node {
@@ -249,15 +276,16 @@ fn collect(
                 if !field.directives.is_empty() {
                     return None;
                 }
-                let key = field.response_key().node.clone();
-                let value = if field.name.node == "__typename" {
-                    Value::String(type_name.to_owned())
+                let source = if field.name.node == "__typename" {
+                    Source::TypeName(type_name)
                 } else {
-                    let ty = fields.get(field.name.node.as_str())?;
-                    let value = row.get(key.as_str()).unwrap_or(&Value::Null);
-                    complete(env, ty, value, &field.selection_set.node)?
+                    let ty = types.get(field.name.node.as_str())?;
+                    Source::Row(plan(env, ty, &field.selection_set.node))
                 };
-                insert_value(out, key, value);
+                out.push(PlannedField {
+                    key: field.response_key().node.clone(),
+                    source,
+                });
             }
             Selection::InlineFragment(fragment) => {
                 let fragment = &fragment.node;
@@ -268,14 +296,7 @@ fn collect(
                 if !fragment.directives.is_empty() || !applies {
                     return None;
                 }
-                collect(
-                    env,
-                    type_name,
-                    fields,
-                    row,
-                    &fragment.selection_set.node,
-                    out,
-                )?;
+                collect(env, type_name, types, &fragment.selection_set.node, out)?;
             }
             Selection::FragmentSpread(spread) => {
                 if !spread.node.directives.is_empty() {
@@ -285,18 +306,65 @@ fn collect(
                 if fragment.type_condition.node.on.node != type_name {
                     return None;
                 }
-                collect(
-                    env,
-                    type_name,
-                    fields,
-                    row,
-                    &fragment.selection_set.node,
-                    out,
-                )?;
+                collect(env, type_name, types, &fragment.selection_set.node, out)?;
             }
         }
     }
     Some(())
+}
+
+/// `value` completed as a `ty` with the selection of `shape`, as async-graphql would, or `None`
+/// when the pass does not handle it.
+fn complete(ty: &TypeRef, shape: &Shape<'_>, value: &Value) -> Option<Value> {
+    match ty {
+        TypeRef::NonNull(inner) => match value {
+            Value::Null => None,
+            _ => complete(inner, shape, value),
+        },
+        TypeRef::List(inner) => match value {
+            Value::Null => Some(Value::Null),
+            Value::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(complete(inner, shape, item)?);
+                }
+                Some(Value::List(out))
+            }
+            _ => None,
+        },
+        TypeRef::Named(_) => match (value, shape) {
+            (Value::Null, _) => Some(Value::Null),
+            (_, Shape::Leaf) => Some(value.clone()),
+            (Value::Object(row), Shape::Object { fields, repeated }) => {
+                let mut out = IndexMap::with_capacity(fields.len());
+                for (index, field) in fields.iter().enumerate() {
+                    let value = match &field.source {
+                        Source::TypeName(name) => Value::String((*name).to_owned()),
+                        Source::Row(plan) => {
+                            let value = column(row, index, &field.key).unwrap_or(&Value::Null);
+                            complete(plan.ty, &plan.shape, value)?
+                        }
+                    };
+                    if *repeated {
+                        insert_value(&mut out, field.key.clone(), value);
+                    } else {
+                        out.insert(field.key.clone(), value);
+                    }
+                }
+                Some(Value::Object(out))
+            }
+            _ => None,
+        },
+    }
+}
+
+/// The value under `key`. Rows hold their keys in the order of the selection, so the entry at
+/// `index` is usually the one, which saves hashing the key.
+fn column<'v>(row: &'v IndexMap<Name, Value>, index: usize, key: &Name) -> Option<&'v Value> {
+    match row.get_index(index) {
+        Some((name, value)) if name == key => Some(value),
+        _ => row.get(key),
+    }
 }
 
 /// Adds a field to an object as async-graphql does: a repeated key merges objects and lists of

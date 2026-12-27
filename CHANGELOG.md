@@ -5,6 +5,16 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+- **Fixed:** a request with several root fields and no role, claims or timeout no longer sends a `SAVEPOINT` that
+  PostgreSQL refuses, which cost a round trip and logged an error on every such request. In a transaction, the savepoint
+  is sent together with the statement it protects.
+- **Changed:** large lists take less CPU: rows share their keys when they are decoded, and a list's selection is resolved
+  once instead of once per row.
+- **Changed:** the binary allocates memory with mimalloc, which takes less CPU per request and keeps more memory resident
+  (54 MB instead of 24 MB after a load of 1,000-row pages in one test). Building it compiles a C library.
+- **Added:** for library users, `Database::in_transaction`, which a connection without an open transaction can override
+  to skip that savepoint. The default keeps the previous behaviour.
+
 ## 0.3.0
 
 - **Fixed:** a bulk `Replace` (`onConflict: Replace`) no longer resets the columns that an item leaves out. The row

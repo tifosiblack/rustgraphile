@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use async_graphql::Request;
 use common::{TestDb, client, introspect_schemas};
-use rustgraphile_model::{V5Inflector, build};
+use rustgraphile_model::{Model, V5Inflector, build};
 use rustgraphile_schema::{
     ClientInfo, Database, Limit, RateLimitsOptions, SchemaOptions, build_schema, ensure_table,
 };
@@ -116,4 +116,103 @@ async fn a_rule_counts_once_per_request_however_many_times_its_field_appears() {
         .batch_execute("ROLLBACK")
         .await
         .expect("rollback");
+}
+
+/// The fixture model with one rate limit tag on the `posts` table and one on its title.
+async fn tagged_model(table: &str, column: &str) -> Model {
+    let intro = introspect_schemas(&["public"]).await;
+    let mut model = build(&intro, &V5Inflector).expect("model");
+    let posts = model
+        .resources
+        .iter_mut()
+        .find(|r| r.table == "posts")
+        .expect("posts");
+    posts.rate_limits = vec![table.to_owned()];
+    posts
+        .fields
+        .iter_mut()
+        .find(|f| f.column == "title")
+        .expect("title")
+        .rate_limits = vec![column.to_owned()];
+    model
+}
+
+#[tokio::test]
+async fn tagged_limits_count_authenticated_requests_per_user() {
+    let model = tagged_model(
+        "connection:authenticated:2/60s",
+        "field:authenticated:1/60s",
+    )
+    .await;
+    let options = SchemaOptions {
+        rate_limits: Some(RateLimitsOptions::default()),
+        ..SchemaOptions::default()
+    };
+    let schema = build_schema(Arc::new(model), &options).expect("schema");
+    let client = client().await;
+    client.batch_execute("BEGIN").await.expect("begin");
+    ensure_table(&client, "rate_limits").await.expect("table");
+    let db: Arc<dyn Database> = Arc::new(TestDb(client));
+    let send = |user: &'static str, query: &'static str| {
+        let (schema, db) = (schema.clone(), db.clone());
+        async move {
+            let info = ClientInfo::new(Some("10.0.0.1".to_owned()), Some(user.to_owned()));
+            let response = schema
+                .execute(Request::new(query).data(db).data(info))
+                .await;
+            response
+                .errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default()
+        }
+    };
+
+    // The column allows one request, although its field is read for several rows.
+    let titles = "{ allPosts { nodes { headline } } }";
+    assert_eq!(send("1", titles).await, "");
+    let blocked = send("1", titles).await;
+    assert!(
+        blocked.contains("You (1)") && blocked.contains("\"Post.headline\""),
+        "{blocked}"
+    );
+    // Those two requests spent the budget of the connection.
+    let blocked = send("1", "{ allPosts { totalCount } }").await;
+    assert!(blocked.contains("\"Query.allPosts\""), "{blocked}");
+    // Another user behind the same address has a budget of its own.
+    assert_eq!(send("2", titles).await, "");
+
+    db.client()
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("rollback");
+}
+
+#[tokio::test]
+async fn misplaced_limits_and_bad_table_names_fail_the_schema_build() {
+    let limits = |table_name: &str| SchemaOptions {
+        rate_limits: Some(RateLimitsOptions {
+            table_name: table_name.to_owned(),
+            ..RateLimitsOptions::default()
+        }),
+        ..SchemaOptions::default()
+    };
+    let field = "field:authenticated:1/60s";
+    let create = "create:authenticated:1/60s";
+    for (table, column, name, message) in [
+        (
+            field,
+            field,
+            "rate_limits",
+            "`field` limits belong on columns",
+        ),
+        (create, create, "rate_limits", "only `field` limits belong"),
+        (create, field, "rate limits", "may only contain letters"),
+    ] {
+        let model = Arc::new(tagged_model(table, column).await);
+        let Err(err) = build_schema(model, &limits(name)) else {
+            panic!("expected an error: {message}");
+        };
+        assert!(err.to_string().contains(message), "{err}");
+    }
 }

@@ -325,3 +325,94 @@ async fn join_tables_become_many_to_many_relations_both_ways() {
     assert_eq!(back.target_table, "posts");
     assert_eq!(back.through.as_ref().unwrap().owner_columns, ["tag_id"]);
 }
+
+/// The warnings the model reports for `table` once its comment is `comment`.
+async fn warnings_with_comment(table: &str, comment: &str) -> Vec<String> {
+    let mut intro = introspect_schemas(&["public"]).await;
+    let resource = intro
+        .resources
+        .iter_mut()
+        .find(|r| r.name == table)
+        .expect("table");
+    resource.tags = rustgraphile_introspect::tags::parse_comment(Some(comment)).tags;
+    let prefix = format!("public.{table}:");
+    build(&intro, &V5Inflector)
+        .expect("a bad tag does not fail the model")
+        .warnings
+        .into_iter()
+        .filter(|w| w.starts_with(&prefix))
+        .collect()
+}
+
+#[tokio::test]
+async fn unusable_interface_tags_are_reported() {
+    for (comment, message) in [
+        ("@interface type:type", "mode `(none)` is not supported"),
+        (
+            "@interface mode:other type:type",
+            "mode `other` is not supported",
+        ),
+        ("@interface mode:single", "needs type:<column>"),
+        (
+            "@interface mode:single type:kind",
+            "column `kind` does not exist",
+        ),
+        ("@interface mode:single type:type", "no usable @type tags"),
+        (
+            "@interface mode:relational type:type\n@type TOPIC name:Topic",
+            "needs references:<table>",
+        ),
+    ] {
+        let warnings = warnings_with_comment("polymorphic_items", comment).await;
+        assert!(
+            warnings.iter().any(|w| w.contains(message)),
+            "{comment}: {warnings:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unusable_union_references_are_reported() {
+    for (comment, message) in [
+        ("@ref author to:PersonOrOrganization", "is a list"),
+        ("@ref author singular", "needs to:<Union>"),
+        ("@ref author to:Nobody singular", "unknown union `Nobody`"),
+        (
+            "@ref author to:PersonOrOrganization singular",
+            "no usable @refVia",
+        ),
+        (
+            "@ref author to:PersonOrOrganization singular\n@refVia author via:users",
+            "exactly one foreign key to users",
+        ),
+    ] {
+        let warnings = warnings_with_comment("union_log_entries", comment).await;
+        assert!(
+            warnings.iter().any(|w| w.contains(message)),
+            "{comment}: {warnings:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn union_references_may_spell_out_their_columns() {
+    let mut intro = introspect_schemas(&["public"]).await;
+    let entries = intro
+        .resources
+        .iter_mut()
+        .find(|r| r.name == "union_log_entries")
+        .expect("table");
+    entries.tags = rustgraphile_introspect::tags::parse_comment(Some(
+        "@ref author to:PersonOrOrganization singular\n@refVia author via:(person_id)->union_people(person_id)",
+    ))
+    .tags;
+    let model = build(&intro, &V5Inflector).expect("model");
+    let entries = model
+        .resource("public", "union_log_entries")
+        .expect("resource");
+    let via = &entries.union_refs[0].via;
+    assert_eq!(via.len(), 1);
+    assert_eq!(via[0].target_table, "union_people");
+    assert_eq!(via[0].local_columns, ["person_id"]);
+    assert_eq!(via[0].target_columns, ["person_id"]);
+}

@@ -374,4 +374,28 @@ mod tests {
         assert!(parse_token("connection:authenticated:0/60s").is_err());
         assert!(parse_token("connection:authenticated:10").is_err());
     }
+
+    #[test]
+    fn invalid_tokens_name_what_is_wrong() {
+        for (token, message) in [
+            ("read:authenticated:1/60s", "unknown operation `read`"),
+            ("create:everyone:1/60s", "unknown scope `everyone`"),
+            ("create:authenticated", "must look like"),
+            ("create:authenticated:1/60s:x", "must look like"),
+            ("create:authenticated:many/60s", "must look like"),
+            ("create:authenticated:1/minute", "must look like"),
+            ("create:authenticated:1/0s", "must look like"),
+        ] {
+            let err = parse_token(token).unwrap_err();
+            assert!(err.contains(message), "{token}: {err}");
+        }
+    }
+
+    #[test]
+    fn table_names_that_need_quoting_are_refused() {
+        assert!(check_table_name("rate_limits_2").is_ok());
+        for name in ["", "a b", "x\"; DROP TABLE users; --"] {
+            assert!(check_table_name(name).is_err(), "{name}");
+        }
+    }
 }

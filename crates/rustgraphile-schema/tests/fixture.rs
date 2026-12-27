@@ -1294,3 +1294,143 @@ async fn aliases_longer_than_an_identifier_are_kept_whole() {
         json!([{ alias.as_str(): "ada", "short": "ada" }])
     );
 }
+
+#[tokio::test]
+async fn relation_filters_quantify_over_every_row_and_existence() {
+    let env = schema_with_filter(FilterConfig {
+        relations: true,
+        ..FilterConfig::default()
+    })
+    .await;
+    // Ada wrote posts 1 and 2, Linus post 3 and Grace post 4. Grace has no profile.
+    for (filter, expected) in [
+        (
+            "{ postsByAuthorId: { every: { rowId: { greaterThan: 2 } } } }",
+            vec!["linus", "grace"],
+        ),
+        (
+            "{ postsByAuthorId: { some: { rowId: { lessThan: 4 } }, none: { rowId: { equalTo: 2 } } } }",
+            vec!["linus"],
+        ),
+        ("{ profileByUserIdExists: false }", vec!["grace"]),
+        ("{ profileByUserIdExists: true }", vec!["ada", "linus"]),
+        (
+            r#"{ or: [{ username: { equalTo: "ada" } }, { not: { profileByUserIdExists: true } }] }"#,
+            vec!["ada", "grace"],
+        ),
+    ] {
+        let data = run(
+            &env,
+            &format!(
+                "{{ allUsers(orderBy: [ROW_ID_ASC], filter: {filter}) {{ nodes {{ username }} }} }}"
+            ),
+        )
+        .await;
+        let names: Vec<&str> = data["allUsers"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter_map(|n| n["username"].as_str())
+            .collect();
+        assert_eq!(names, expected, "{filter}");
+    }
+}
+
+#[tokio::test]
+async fn nulls_at_every_level_of_a_filter_are_refused_or_ignored() {
+    let filters = [
+        "{ username: null }",
+        "{ and: null }",
+        "{ or: [null] }",
+        "{ not: null }",
+        "{ postsByAuthorId: null }",
+        "{ postsByAuthorId: { some: null } }",
+        "{ profileByUserIdExists: null }",
+    ];
+    let config = FilterConfig {
+        relations: true,
+        ..FilterConfig::default()
+    };
+    let strict = schema_with_filter(config.clone()).await;
+    let lenient = schema_with_filter(FilterConfig {
+        allow_null_input: true,
+        allow_empty_object_input: true,
+        ..config
+    })
+    .await;
+    for filter in filters {
+        let query = format!("{{ allUsers(filter: {filter}) {{ totalCount }} }}");
+        let refused = strict
+            .schema
+            .execute(Request::new(&query).data(strict.db.clone()))
+            .await;
+        assert!(!refused.errors.is_empty(), "expected an error for {filter}");
+        // `or: [null]` is not valid GraphQL for a list of non-null filters, whatever the options.
+        if filter != "{ or: [null] }" {
+            let data = run(&lenient, &query).await;
+            assert_eq!(data["allUsers"]["totalCount"], 3, "{filter}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn comparisons_cover_every_operator() {
+    let env = env().await;
+    for (filter, expected) in [
+        ("{ rowId: { notEqualTo: 2 } }", vec![1, 3]),
+        ("{ rowId: { in: [1, 3] } }", vec![1, 3]),
+        ("{ rowId: { notIn: [1, 3] } }", vec![2]),
+        ("{ rowId: { in: [] } }", vec![]),
+        ("{ rowId: { notIn: [] } }", vec![1, 2, 3]),
+        ("{ rowId: { lessThan: 2 } }", vec![1]),
+        ("{ rowId: { lessThanOrEqualTo: 2 } }", vec![1, 2]),
+        ("{ rowId: { greaterThanOrEqualTo: 2 } }", vec![2, 3]),
+        ("{ address: { isNull: false } }", vec![1, 2, 3]),
+        ("{ span: { isNull: true } }", vec![3]),
+        (
+            "{ span: { notDistinctFrom: { start: { value: 1, inclusive: true }, end: { value: 5, inclusive: false } } } }",
+            vec![1],
+        ),
+        ("{ or: [] }", vec![]),
+        ("{ and: [] }", vec![1, 2, 3]),
+    ] {
+        assert_eq!(catalog_ids(&env, filter).await, expected, "{filter}");
+    }
+}
+
+#[tokio::test]
+async fn list_completion_leaves_what_it_does_not_handle_to_the_executor() {
+    let env = env().await;
+    // Directives and conditions on an interface make the executor resolve the list. Both paths must
+    // give the same rows, so each query is compared with its plain form.
+    let plain = run(
+        &env,
+        "{ allUsers { nodes { username profileByUserId { bio } } } }",
+    )
+    .await;
+    // Grace has no profile, so a null object is completed too.
+    assert_eq!(
+        plain["allUsers"]["nodes"][2]["profileByUserId"],
+        json!(null)
+    );
+    for selection in [
+        "username @include(if: true) profileByUserId { bio }",
+        "username profileByUserId { bio @skip(if: false) }",
+        "... on Node { ... on User { username } } profileByUserId { bio }",
+        "... @include(if: true) { username } profileByUserId { bio }",
+        "... { username } ...F",
+        "username ...F @include(if: true)",
+        "username ...N",
+    ] {
+        let query = format!(
+            "query {{ allUsers {{ nodes {{ {selection} }} }} }} {}",
+            match selection {
+                s if s.contains("...F") => "fragment F on User { profileByUserId { bio } }",
+                s if s.contains("...N") =>
+                    "fragment N on Node { ... on User { profileByUserId { bio } } }",
+                _ => "",
+            }
+        );
+        assert_eq!(run(&env, &query).await, plain, "{selection}");
+    }
+}

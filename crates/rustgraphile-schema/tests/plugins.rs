@@ -582,3 +582,25 @@ async fn computed_columns_take_arguments_and_group_having() {
         json!([{ "rowId": 2 }, { "rowId": 4 }])
     );
 }
+
+#[tokio::test]
+async fn limit_order_and_bulk_plugins_switch_their_options_on() {
+    use rustgraphile_plugins::{FancyMutations, PgOrderByRelated, RateLimits, ReasonableLimits};
+    let intro = introspect_schemas(&["public"]).await;
+    let model = Arc::new(build(&intro, &V5Inflector).expect("model"));
+    let mut options = SchemaOptions::default();
+    let before = build_schema(model.clone(), &options).expect("schema").sdl();
+    options.apply(Arc::new(PgOrderByRelated {
+        column_aggregates: true,
+        depth: 1,
+    }));
+    options.apply(Arc::new(FancyMutations));
+    options.apply(Arc::new(ReasonableLimits));
+    options.apply(Arc::new(RateLimits::default()));
+    assert!(options.rate_limits.is_some());
+    let after = build_schema(model, &options).expect("schema").sdl();
+    for part in ["POSTS_BY_AUTHOR_ID__COUNT_ASC", "onConflict", "Max: 100."] {
+        assert!(!before.contains(part), "`{part}` is on by default");
+        assert!(after.contains(part), "`{part}` is missing");
+    }
+}

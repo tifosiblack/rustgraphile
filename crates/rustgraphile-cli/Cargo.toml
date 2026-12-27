@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
+mimalloc = "3"
 rustgraphile-introspect = { path = "../rustgraphile-introspect" }
 rustgraphile-model = { path = "../rustgraphile-model" }
 rustgraphile-schema = { version = "0.3.0", path = "../rustgraphile-schema" }
