@@ -5,6 +5,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+## 0.4.0
+
 - **Fixed:** a request with several root fields and no role, claims or timeout no longer sends a `SAVEPOINT` that
   PostgreSQL refuses, which cost a round trip and logged an error on every such request. In a transaction, the savepoint
   is sent together with the statement it protects.
