@@ -1,0 +1,82 @@
+name: Create release
+
+# Releases what is under "Unreleased" in CHANGELOG.md: bumps the version, commits and tags on main,
+# then starts the workflows that publish the tag.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump (auto reads the changelog entries)
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+      version:
+        description: Exact version X.Y.Z (optional, replaces the bump)
+        type: string
+      dry_run:
+        description: Only show the version and the notes
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: create-release
+
+jobs:
+  release:
+    name: Create release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Check that the run is on main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::run this workflow on main, not on $GITHUB_REF_NAME"
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check that CI passed on this commit
+        if: ${{ !inputs.dry_run }}
+        run: |
+          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&per_page=1" \
+            --jq '.workflow_runs[0].conclusion // "not finished"')
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::CI on $GITHUB_SHA: $conclusion. Release once it is green."
+            exit 1
+          fi
+      - id: prepare
+        name: Prepare the release
+        env:
+          REQUEST: ${{ inputs.version || inputs.bump }}
+        run: |
+          args=("$REQUEST")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          node scripts/release.mjs "${args[@]}" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Commit and tag
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release $VERSION"
+          git tag "v$VERSION"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/v$VERSION"
+      # A tag pushed with GITHUB_TOKEN does not trigger workflows, so start them here.
+      - name: Start publishing
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          gh workflow run release.yml --ref "v$VERSION"
+          gh workflow run release-npm.yml --ref "v$VERSION"

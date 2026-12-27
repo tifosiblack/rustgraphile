@@ -3,6 +3,8 @@
 All notable changes to Rustgraphile are listed here. The project follows [semantic versioning](https://semver.org/)
 from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog describes.
 
+## Unreleased
+
 ## 0.3.0
 
 - **Fixed:** a bulk `Replace` (`onConflict: Replace`) no longer resets the columns that an item leaves out. The row

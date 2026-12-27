@@ -1,9 +1,11 @@
 name: Release
 
 # Runs for a tag such as v0.1.0. The tag must match the version in Cargo.toml.
+# create-release.yml starts it on the tag through workflow_dispatch.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
