@@ -30,6 +30,8 @@ jobs:
             lib: librustgraphile_node.dylib
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            # The glibc of the runner is newer than the one of Debian 12, the base of the `node` image.
+            use_cross: true
             pkg: rustgraphile-linux-x64-gnu
             bin: rustgraphile
             lib: librustgraphile_node.so
@@ -126,6 +128,13 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+
+      - name: Check that the Linux x64 binary and Node module load on Debian 12
+        run: |
+          chmod +x artifacts/rustgraphile-linux-x64-gnu/rustgraphile
+          docker run --rm -v "$PWD/artifacts/rustgraphile-linux-x64-gnu:/pkg:ro" debian:12-slim /pkg/rustgraphile --version
+          docker run --rm -v "$PWD/artifacts/rustgraphile-linux-x64-gnu:/pkg:ro" node:22-bookworm-slim \
+            node -e 'require("/pkg/rustgraphile.node")'
 
       - name: Sync versions from Cargo.toml
         run: node scripts/sync-npm-version.mjs
