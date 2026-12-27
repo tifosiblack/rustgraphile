@@ -401,3 +401,129 @@ async fn a_request_over_its_timeout_is_cancelled_with_504() {
     let (status, _) = graphql(&app, "{ __typename }", None).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// Sends a multipart request whose `operations` part is `operations`.
+async fn multipart(app: &axum::Router, operations: &str) -> (StatusCode, Value) {
+    let body = format!(
+        "--b\r\ncontent-disposition: form-data; name=\"operations\"\r\n\r\n{operations}\r\n\
+         --b\r\ncontent-disposition: form-data; name=\"map\"\r\n\r\n{{}}\r\n--b--\r\n"
+    );
+    let request = Request::builder()
+        .method("POST")
+        .uri("/graphql")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn multipart_requests_run_with_the_uploads_plugin() {
+    let mut on = state(false, None, None).await;
+    on.uploads = true;
+    let app = router(on.clone());
+    let query = r#"{ "query": "{ allTags { totalCount } }" }"#;
+    let (status, body) = multipart(&app, query).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["allTags"]["totalCount"], 2);
+    let (status, _) = multipart(&app, "not json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The allow-list cannot be bypassed by sending the query as multipart.
+    on.persisted = Some(PersistedQueries::default());
+    let (status, body) = multipart(&router(on), query).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = body["errors"][0]["message"].as_str().unwrap();
+    assert!(message.contains("not multipart"), "{message}");
+}
+
+#[tokio::test]
+async fn malformed_and_oversized_bodies_are_refused() {
+    let mut small = state(false, None, None).await;
+    small.max_upload_bytes = 0;
+    let app = router(small);
+    let (status, body) = graphql_body(&app, json!({ "variables": {} }), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = body["errors"][0]["message"].as_str().unwrap();
+    assert!(message.contains("invalid JSON body"), "{message}");
+
+    let query = format!("{{ allTags {{ totalCount }} }} #{}", "x".repeat(64 * 1024));
+    let (status, _) = graphql(&app, &query, None).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn variables_and_the_operation_name_select_what_runs() {
+    let app = app(false).await;
+    let body = json!({
+        "query": "query A($n: Int) { allTags(first: $n) { nodes { name } } } query B { __typename }",
+        "variables": { "n": 1 },
+        "operationName": "A",
+    });
+    let (status, body) = graphql_body(&app, body, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["data"]["allTags"]["nodes"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_database_is_reported_as_unavailable() {
+    let mut down = state(false, None, None).await;
+    // Port 1 refuses connections.
+    down.pool = create_pool("postgres://postgres@127.0.0.1:1/none", 1).expect("pool");
+    let (status, body) = graphql(&router(down.clone()), TITLES, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["errors"][0]["message"], "database unavailable");
+
+    let err = subscriber_data(&down, json!({}))
+        .await
+        .expect_err("no connection");
+    assert_eq!(err.message, "database unavailable");
+}
+
+#[tokio::test]
+async fn a_failing_root_field_leaves_its_siblings_their_results() {
+    let query = "{ allTags { totalCount } addOne(arg0: 2147483647) toSlug(title: \"A B\") }";
+    // With a role the fields run in one transaction, and without one as plain statements.
+    let with_role = state(false, None, None).await;
+    let mut plain = with_role.clone();
+    plain.default_role = None;
+    plain.statement_timeout_ms = None;
+    for state in [with_role, plain] {
+        let (status, body) = graphql(&router(state), query, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["allTags"]["totalCount"], 2, "{body}");
+        assert_eq!(body["data"]["toSlug"], "a-b");
+        assert_eq!(body["data"]["addOne"], Value::Null);
+        assert_eq!(body["errors"].as_array().unwrap().len(), 1, "{body}");
+        assert_eq!(body["errors"][0]["message"], "integer out of range");
+    }
+}
+
+#[tokio::test]
+async fn the_login_settings_are_served_only_when_configured() {
+    let mut state = state(true, None, None).await;
+    let (status, _) = get(&router(state.clone()), "/auth-config").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    state.oidc = Some(rustgraphile_server::OidcPublic {
+        client_id: "explorer".to_owned(),
+        authorization_endpoint: "https://issuer.example/authorize".to_owned(),
+        token_endpoint: "https://issuer.example/token".to_owned(),
+        scope: "openid".to_owned(),
+        token: "access_token".to_owned(),
+    });
+    let (status, body) = get(&router(state), "/auth-config").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("https://issuer.example/authorize"), "{body}");
+}

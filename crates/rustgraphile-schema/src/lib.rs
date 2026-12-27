@@ -6,6 +6,7 @@
 
 mod aggregates;
 mod batch;
+mod decode;
 mod descriptions;
 mod fast;
 pub mod filter;
@@ -82,6 +83,13 @@ pub trait Database: Send + Sync + 'static {
         >,
     > {
         Box::pin(self.client().prepare(sql))
+    }
+
+    /// False when the connection has no open transaction. Batched reads then skip the savepoint that
+    /// protects a transaction from a failing statement, which PostgreSQL would refuse and log as an
+    /// error. The default assumes there may be one, which is always correct.
+    fn in_transaction(&self) -> bool {
+        true
     }
 }
 

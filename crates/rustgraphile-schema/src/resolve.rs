@@ -10,9 +10,17 @@ pub(crate) async fn run_query(
     run_query_as(db, query).await
 }
 
-/// Like [`run_query`], but decodes the result straight into `T`: reads decode into GraphQL values,
-/// so their rows are parsed once.
-pub(crate) async fn run_query_as<T: serde::de::DeserializeOwned>(
+/// Like [`run_query`], but decodes the result straight into a GraphQL value, so a read's rows are
+/// parsed once.
+pub(crate) async fn run_read(
+    db: &dyn Database,
+    query: &rustgraphile_sql::Query,
+) -> Result<Option<Value>, rustgraphile_sql::ExecError> {
+    let decoded: Option<decode::Decoded> = run_query_as(db, query).await?;
+    Ok(decoded.map(|decoded| decoded.0))
+}
+
+async fn run_query_as<T: serde::de::DeserializeOwned>(
     db: &dyn Database,
     query: &rustgraphile_sql::Query,
 ) -> Result<Option<T>, rustgraphile_sql::ExecError> {

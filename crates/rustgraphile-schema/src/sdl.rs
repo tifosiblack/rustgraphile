@@ -217,4 +217,75 @@ mod tests {
         let error = types_from_sdl("type Post { search(term: String): String }").unwrap_err();
         assert!(error.contains("takes arguments"), "{error}");
     }
+
+    #[test]
+    fn every_kind_of_type_is_declared_with_its_description() {
+        let types = types_from_sdl(
+            r#"
+            "A moment."
+            scalar Moment
+            "Has a title."
+            interface Titled { title: String! }
+            "A page."
+            type Page implements Titled { "Shown first." title: String! at: Moment }
+            "A note."
+            type Note implements Titled { title: String! }
+            "What a search finds."
+            union Hit = Page | Note
+            "Narrows a search."
+            input HitFilter { "Exact title." title: String = "home" }
+            "#,
+        )
+        .expect("valid SDL");
+        let query = ["Hit", "Titled"]
+            .into_iter()
+            .fold(Object::new("Query"), |query, ty| {
+                query.field(
+                    Field::new(ty.to_lowercase(), TypeRef::named(ty), |_| {
+                        FieldFuture::from_value(None)
+                    })
+                    .argument(async_graphql::dynamic::InputValue::new(
+                        "filter",
+                        TypeRef::named("HitFilter"),
+                    )),
+                )
+            });
+        let sdl = types
+            .into_iter()
+            .fold(
+                Schema::build("Query", None, None).register(query),
+                |builder, ty| builder.register(ty),
+            )
+            .finish()
+            .expect("schema")
+            .sdl();
+        for part in [
+            "scalar Moment",
+            "interface Titled",
+            "type Page implements Titled",
+            "union Hit = Page | Note",
+            "title: String = \"home\"",
+            "A moment.",
+            "Has a title.",
+            "A page.",
+            "Shown first.",
+            "What a search finds.",
+            "Narrows a search.",
+            "Exact title.",
+        ] {
+            assert!(sdl.contains(part), "`{part}` is missing from {sdl}");
+        }
+    }
+
+    #[test]
+    fn unsupported_definitions_are_rejected() {
+        for (sdl, message) in [
+            ("extend type Post { title: String }", "extend type Post"),
+            ("interface A { b(c: Int): Int }", "takes arguments"),
+        ] {
+            let error = types_from_sdl(sdl).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+        assert!(types_from_sdl("type {").is_err());
+    }
 }

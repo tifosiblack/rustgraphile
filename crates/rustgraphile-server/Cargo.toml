@@ -30,7 +30,9 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
 http-body-util = "0.1"
 jsonwebtoken = "12"
 ring = "0.17"
+tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }

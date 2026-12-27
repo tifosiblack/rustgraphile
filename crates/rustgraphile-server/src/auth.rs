@@ -471,4 +471,60 @@ mod tests {
             Err(AuthError::NotConfigured)
         );
     }
+
+    #[test]
+    fn algorithm_names_are_parsed_or_reported() {
+        let names = ["RS256".to_owned(), " EdDSA ".to_owned()];
+        assert_eq!(
+            parse_algorithms(&names),
+            Ok(vec![Algorithm::RS256, Algorithm::EdDSA])
+        );
+        assert_eq!(
+            parse_algorithms(&["none".to_owned()]),
+            Err("unknown JWT algorithm `none`".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_missing_or_invalid_jwks_file_is_an_error() {
+        let path = std::env::temp_dir().join(format!("rg-bad-jwks-{}.json", std::process::id()));
+        let path = path.to_str().expect("path");
+        assert!(JwksSource::from_file(path).is_err());
+        std::fs::write(path, "{}").expect("write");
+        let err = JwksSource::from_file(path).expect_err("no keys");
+        let _ = std::fs::remove_file(path);
+        assert!(err.contains("invalid JWKS"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_key_refetches_the_jwks_once_it_is_stale() {
+        let (old, _) = ed25519("old", json!({}));
+        let (new, token) = ed25519("new", json!({ "sub": "3" }));
+        let url = serve_jwks(
+            axum::http::StatusCode::OK,
+            serde_json::to_string(&new).unwrap(),
+        )
+        .await;
+        let config = |fetched: Instant| JwtConfig {
+            jwks: Some(JwksSource {
+                url: Some(url.clone()),
+                keys: RwLock::new(old.clone()),
+                fetched: RwLock::new(fetched),
+            }),
+            ..JwtConfig::default()
+        };
+        let headers = headers(&format!("Bearer {token}"));
+
+        // Just fetched: a token with an unknown key does not trigger another fetch.
+        assert_eq!(
+            config(Instant::now()).authenticate(&headers).await,
+            Err(AuthError::UnknownKey)
+        );
+
+        let Some(stale) = Instant::now().checked_sub(REFRESH_INTERVAL) else {
+            return; // The machine booted less than a minute ago.
+        };
+        let claims = config(stale).authenticate(&headers).await.expect("rotated");
+        assert_eq!(claims["sub"], "3");
+    }
 }

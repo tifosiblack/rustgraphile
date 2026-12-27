@@ -8,16 +8,13 @@ pub(crate) fn all_rows_field(
     model: &Model,
     limits: Option<selection::PageLimits>,
 ) -> Field {
-    let schema = resource.schema.clone();
-    let table = resource.table.clone();
-    let spec = resource.clone();
+    let spec = Arc::new(resource.clone());
     let arguments = order::connection_arguments(model, resource, &filters);
     let field = Field::new(
         &resource.all_field_name,
         TypeRef::named(&resource.connection_name),
         move |ctx| {
-            let (schema, table, spec, filters) =
-                (schema.clone(), table.clone(), spec.clone(), filters.clone());
+            let (spec, filters) = (spec.clone(), filters.clone());
             FieldFuture::new(async move {
                 let last: Option<i64> = optional_arg(&ctx, "last")?;
                 let before: Option<String> = optional_arg(&ctx, "before")?;
@@ -51,7 +48,8 @@ pub(crate) fn all_rows_field(
                 }
                 let selection = selection_of(&ctx, model, Shape::Connection(&spec))?;
                 let query =
-                    plan_connection_with(model, &schema, &table, &args, &selection).map_err(gql)?;
+                    plan_connection_with(model, &spec.schema, &spec.table, &args, &selection)
+                        .map_err(gql)?;
                 let batch = ctx.data_opt::<batch::QueryBatch>();
                 Ok(value_field(
                     batch::run(batch, db.as_ref(), query).await.map_err(gql)?,

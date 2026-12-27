@@ -11,7 +11,8 @@ use async_graphql::Value;
 use rustgraphile_sql::{DbError, ExecError, Query, combine_reads, execute_columns};
 use tokio::sync::oneshot;
 
-use crate::{Database, run_query_as};
+use crate::decode::Decoded;
+use crate::{Database, run_read};
 
 type Reply = oneshot::Sender<Result<Option<Value>, ExecError>>;
 
@@ -44,7 +45,7 @@ pub(crate) async fn run(
     query: Query,
 ) -> Result<Option<Value>, ExecError> {
     let Some(batch) = batch else {
-        return run_query_as(db, &query).await;
+        return run_read(db, &query).await;
     };
     let (reply, received) = oneshot::channel();
     batch.lock().push(Pending { query, reply });
@@ -67,7 +68,7 @@ pub(crate) async fn run(
 async fn execute_group(db: &dyn Database, mut group: Vec<Pending>) {
     if group.len() == 1 {
         let Pending { query, reply } = group.remove(0);
-        let _ = reply.send(run_query_as(db, &query).await);
+        let _ = reply.send(run_read(db, &query).await);
         return;
     }
     // Identical queries have identical results in one snapshot, so each distinct query runs once.
@@ -89,12 +90,13 @@ async fn execute_group(db: &dyn Database, mut group: Vec<Pending>) {
             .prepare(&combined.sql)
             .await
             .map_err(|err| ExecError::Db(rustgraphile_sql::describe(&err)))?;
-        execute_columns(db.client(), &statement, &combined, distinct.len()).await
+        execute_columns::<Decoded>(db.client(), &statement, &combined, distinct.len()).await
     })
     .await;
     match outcome {
         Ok(results) => {
             for (result, mut replies) in results.into_iter().zip(replies) {
+                let result = result.map(|decoded| decoded.0);
                 let last = replies.pop();
                 for reply in replies {
                     let _ = reply.send(Ok(result.clone()));
@@ -108,7 +110,7 @@ async fn execute_group(db: &dyn Database, mut group: Vec<Pending>) {
         Err(_) => {
             for (query, replies) in distinct.iter().zip(replies) {
                 for reply in replies {
-                    let result = guarded(db, FIELD_SAVEPOINT, run_query_as(db, query)).await;
+                    let result = guarded(db, FIELD_SAVEPOINT, run_read(db, query)).await;
                     let _ = reply.send(result);
                 }
             }
@@ -121,26 +123,26 @@ const FIELD_SAVEPOINT: &str = "rustgraphile_field";
 
 /// Runs one statement inside a savepoint when the request has a transaction. A failing statement
 /// aborts the whole transaction otherwise, and the fallback statements after it would fail too.
-/// Outside a transaction, a savepoint is refused and the statement runs alone.
+/// Outside a transaction, the statement runs alone.
 async fn guarded<T>(
     db: &dyn Database,
     savepoint: &str,
     run: impl Future<Output = Result<T, ExecError>>,
 ) -> Result<T, ExecError> {
-    if db
-        .client()
-        .batch_execute(&format!("SAVEPOINT {savepoint}"))
-        .await
-        .is_err()
-    {
+    if !db.in_transaction() {
         return run.await;
     }
-    let outcome = run.await;
-    let finish = match &outcome {
-        Ok(_) => format!("RELEASE SAVEPOINT {savepoint}"),
-        Err(_) => format!("ROLLBACK TO SAVEPOINT {savepoint}"),
-    };
-    let _ = db.client().batch_execute(&finish).await;
+    // The statement is sent right behind the savepoint, without waiting for the reply to it. If the
+    // savepoint is refused because there is no transaction after all, the statement runs alone.
+    let savepoint_sql = format!("SAVEPOINT {savepoint}");
+    let (saved, outcome) = tokio::join!(biased; db.client().batch_execute(&savepoint_sql), run);
+    if saved.is_ok() {
+        let finish = match &outcome {
+            Ok(_) => format!("RELEASE SAVEPOINT {savepoint}"),
+            Err(_) => format!("ROLLBACK TO SAVEPOINT {savepoint}"),
+        };
+        let _ = db.client().batch_execute(&finish).await;
+    }
     outcome
 }
 
@@ -222,6 +224,45 @@ mod tests {
             good.expect("the sibling still runs inside the transaction"),
             Some(async_graphql::value!({ "v": 1 }))
         );
+        db.client()
+            .batch_execute("ROLLBACK")
+            .await
+            .expect("rollback");
+    }
+
+    /// A connection that reports no open transaction.
+    struct Plain(Db);
+
+    impl Database for Plain {
+        fn client(&self) -> &tokio_postgres::Client {
+            self.0.client()
+        }
+
+        fn in_transaction(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_transaction_no_savepoint_is_sent() {
+        let db = Plain(db().await);
+        let batch = QueryBatch::new();
+        let (good, bad) = tokio::join!(
+            run(Some(&batch), &db, select("1")),
+            run(Some(&batch), &db, select("1 / 0")),
+        );
+        assert!(good.is_ok());
+        assert!(bad.is_err());
+
+        // A savepoint would keep this transaction usable after the failure, so an aborted one shows
+        // that none was sent.
+        db.client().batch_execute("BEGIN").await.expect("begin");
+        let batch = QueryBatch::new();
+        let (first, second) = tokio::join!(
+            run(Some(&batch), &db, select("1")),
+            run(Some(&batch), &db, select("1 / 0")),
+        );
+        assert!(first.is_err() && second.is_err());
         db.client()
             .batch_execute("ROLLBACK")
             .await

@@ -166,11 +166,16 @@ struct GraphqlBody {
     extensions: Option<serde_json::Value>,
 }
 
-struct PooledConnection(Object);
+/// The pooled connection of one request.
+struct PooledConnection {
+    client: Object,
+    /// The request runs in a transaction, opened before its execution starts.
+    transactional: bool,
+}
 
 impl Database for PooledConnection {
     fn client(&self) -> &tokio_postgres::Client {
-        &self.0
+        &self.client
     }
 
     /// Reuses statements prepared earlier on the same pooled connection.
@@ -185,7 +190,11 @@ impl Database for PooledConnection {
                 + 'a,
         >,
     > {
-        Box::pin(self.0.prepare_cached(sql))
+        Box::pin(self.client.prepare_cached(sql))
+    }
+
+    fn in_transaction(&self) -> bool {
+        self.transactional
     }
 }
 
@@ -278,20 +287,23 @@ async fn graphql(
         }
         incoming
     };
-    let connection = match state.pool.get().await {
-        Ok(connection) => Arc::new(PooledConnection(connection)),
-        Err(err) => {
-            tracing::error!("pool error: {err}");
-            return error(StatusCode::SERVICE_UNAVAILABLE, "database unavailable");
-        }
-    };
-
     // A read-only request that sets no role, claims or timeout runs as plain statements, without
     // the round trips of a transaction. Every other request runs in one transaction.
     let transactional = !(is_read_only(&mut incoming)
         && role.is_none()
         && claims.is_empty()
         && state.statement_timeout_ms.is_none());
+    let connection = match state.pool.get().await {
+        Ok(client) => Arc::new(PooledConnection {
+            client,
+            transactional,
+        }),
+        Err(err) => {
+            tracing::error!("pool error: {err}");
+            return error(StatusCode::SERVICE_UNAVAILABLE, "database unavailable");
+        }
+    };
+
     if transactional
         && let Err(err) = begin(
             connection.client(),
@@ -332,7 +344,7 @@ async fn graphql(
                     // A cancel can arrive after the statement has finished and hit the next request on this
                     // connection, so the connection leaves the pool instead of being reused.
                     if let Ok(pooled) = Arc::try_unwrap(connection) {
-                        drop(deadpool_postgres::Object::take(pooled.0));
+                        drop(deadpool_postgres::Object::take(pooled.client));
                     }
                     return error(StatusCode::GATEWAY_TIMEOUT, "request timed out");
                 }

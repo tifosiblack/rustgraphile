@@ -109,22 +109,23 @@ pub fn combine_reads(queries: &[Query]) -> Query {
 /// Adds `offset` to every `$n` placeholder. Planned SQL only puts placeholders outside quoted
 /// identifiers and literals, so a `$` followed by digits is always one.
 fn renumber(sql: &str, offset: usize) -> String {
+    if offset == 0 {
+        return sql.to_owned();
+    }
     let mut out = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '$' {
-            out.push(c);
-            continue;
-        }
-        let mut digits = String::new();
-        while let Some(d) = chars.peek().filter(|d| d.is_ascii_digit()) {
-            digits.push(*d);
-            chars.next();
-        }
+    let mut parts = sql.split('$');
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        out.push('$');
+        let end = part
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(part.len());
+        let (digits, rest) = part.split_at(end);
         match digits.parse::<usize>() {
-            Ok(n) => out.push_str(&format!("${}", n + offset)),
-            Err(_) => out.push('$'),
+            Ok(n) => out.push_str(&(n + offset).to_string()),
+            Err(_) => out.push_str(digits),
         }
+        out.push_str(rest);
     }
     out
 }
@@ -176,5 +177,13 @@ mod tests {
              (SELECT json_build_object('y', $2::text, 'z', $3::text) AS \"result\") AS \"c1\""
         );
         assert_eq!(combined.params.len(), 3);
+    }
+
+    #[test]
+    fn renumbering_moves_every_placeholder_and_nothing_else() {
+        assert_eq!(renumber("$1::text = $2", 0), "$1::text = $2");
+        assert_eq!(renumber("$1 + $12, $9", 3), "$4 + $15, $12");
+        assert_eq!(renumber("a $ b $1", 1), "a $ b $2");
+        assert_eq!(renumber("no placeholder", 5), "no placeholder");
     }
 }

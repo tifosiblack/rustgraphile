@@ -747,3 +747,67 @@ async fn deleted_rows_keep_the_position_they_had() {
     );
     end(&env).await;
 }
+
+#[tokio::test]
+async fn payload_edges_count_their_position_in_the_order_they_ask_for() {
+    let env = begin().await;
+    // Usernames in order: ada, bob, grace, linus.
+    let data = run(
+        &env,
+        r#"mutation {
+            createUser(input: { user: { username: "bob", email: "bob@example.com" } }) {
+                user { username }
+                up: userEdge(orderBy: [USERNAME_ASC]) { cursor node { username } }
+                down: userEdge(orderBy: USERNAME_DESC) { cursor node { email } }
+                userEdge { cursor }
+            }
+        }"#,
+    )
+    .await;
+    let payload = &data["createUser"];
+    assert_eq!(payload["user"], json!({ "username": "bob" }));
+    assert_eq!(
+        payload["up"],
+        json!({ "cursor": "offset:1", "node": { "username": "bob" } })
+    );
+    assert_eq!(
+        payload["down"],
+        json!({ "cursor": "offset:2", "node": { "email": "bob@example.com" } })
+    );
+    assert_eq!(payload["userEdge"], json!({ "cursor": "offset:3" }));
+    end(&env).await;
+}
+
+#[tokio::test]
+async fn deletes_that_name_no_row_remove_nothing() {
+    use base64::Engine;
+    let id = |json: &str| base64::engine::general_purpose::STANDARD.encode(json);
+    let env = begin().await;
+    for (query, message) in [
+        (
+            format!(
+                r#"mutation {{ deleteUser(input: {{ id: "{}" }}) {{ user {{ username }} }} }}"#,
+                id(r#"["Post",1]"#)
+            ),
+            "node ID belongs to another type",
+        ),
+        (
+            r#"mutation { deleteUser(input: { id: "???" }) { user { username } } }"#.to_owned(),
+            "invalid node ID",
+        ),
+    ] {
+        let response = execute(&env, &query).await;
+        assert_eq!(response.errors.len(), 1, "{query}");
+        let error = &response.errors[0].message;
+        assert!(error.contains(message), "{error}");
+    }
+    let missing = run(
+        &env,
+        "mutation { deleteUserByRowId(input: { rowId: 999 }) { user { username } } }",
+    )
+    .await;
+    assert_eq!(missing["deleteUserByRowId"], json!(null));
+    let left = run(&env, "{ allUsers { totalCount } }").await;
+    assert_eq!(left["allUsers"]["totalCount"], 3);
+    end(&env).await;
+}

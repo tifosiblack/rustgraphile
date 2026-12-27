@@ -12,7 +12,7 @@ pub(crate) fn function_field(
     filters: &Arc<filter::FilterSchema>,
 ) -> Field {
     let shared_filters = filters.clone();
-    let spec = function.clone();
+    let spec = Arc::new(function.clone());
     let volatility = function.volatility;
     let table = match &function.return_codec {
         Codec::Composite(name) => model
@@ -158,7 +158,7 @@ pub(crate) fn function_mutation(
     let base = rustgraphile_model::pascal_case(&function.field_name);
     let input_name = format!("{base}Input");
     let payload_name = format!("{base}Payload");
-    let spec = function.clone();
+    let spec = Arc::new(function.clone());
     let table = match &function.return_codec {
         Codec::Composite(name) => model
             .resource(&function.schema, name)
