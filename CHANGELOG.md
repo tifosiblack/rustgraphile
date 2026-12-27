@@ -5,8 +5,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
-- **Fixed:** the npm binary for Linux x64 (glibc) now starts on Debian 12, and so in the `node:22` Docker image. It
-  needed glibc 2.39.
+- **Fixed:** the npm binary for Linux x64 (glibc) and the Linux archives of the GitHub releases now start on Debian 12,
+  the base of the `node:22` Docker image. They needed glibc 2.39.
 
 ## 0.4.0
 
