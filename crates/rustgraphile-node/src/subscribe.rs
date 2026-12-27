@@ -9,7 +9,7 @@ use napi::threadsafe_function::ThreadsafeFunctionCallMode;
 use rustgraphile_model::Model;
 use rustgraphile_schema::async_graphql::Error as FieldError;
 use rustgraphile_schema::async_graphql::dynamic::{FieldValue, ResolverContext};
-use rustgraphile_schema::{Database, RowChange, json_result};
+use rustgraphile_schema::{Database, GeneratedRows, RowChange, json_result};
 use serde_json::{Map, Value, json};
 use tokio::sync::{broadcast, mpsc};
 
@@ -22,6 +22,8 @@ struct Subscription {
     work: mpsc::UnboundedReceiver<Work>,
     db: Arc<dyn Database>,
     model: Arc<Model>,
+    /// Set when the items are primary keys of rows of a generated type.
+    rows: Option<GeneratedRows>,
 }
 
 fn step(name: &str, id: u64) -> Map<String, Value> {
@@ -41,32 +43,48 @@ impl Drop for Subscription {
 
 impl Subscription {
     async fn next(&mut self) -> Result<Option<FieldValue<'static>>, FieldError> {
-        let reply = call(
-            &self.function,
-            step("next", self.id),
-            None,
-            &mut self.work,
-            self.db.as_ref(),
-            &self.model,
-            Access::Read,
-        )
-        .await?;
-        // A null item is still an item.
-        Ok((!reply.done).then(|| json_result(reply.value).unwrap_or(FieldValue::NULL)))
+        loop {
+            let reply = call(
+                &self.function,
+                step("next", self.id),
+                None,
+                &mut self.work,
+                self.db.as_ref(),
+                &self.model,
+                Access::Read,
+            )
+            .await?;
+            if reply.done {
+                return Ok(None);
+            }
+            let Some(rows) = &self.rows else {
+                // A null item is still an item.
+                return Ok(Some(json_result(reply.value).unwrap_or(FieldValue::NULL)));
+            };
+            // The subscriber learns nothing about a row that is gone or that they cannot see.
+            if let Some(row) = rows.load(self.db.as_ref(), reply.value).await? {
+                return Ok(Some(row));
+            }
+        }
     }
 }
 
-/// Starts the subscription that `target` names.
+/// Starts the subscription that `target` names. `row_type` is the generated type of the field, if it
+/// has one.
 pub async fn subscribe<'a>(
     ctx: ResolverContext<'a>,
     function: Arc<ResolveFunction>,
     target: Arc<Map<String, Value>>,
+    row_type: Option<Arc<str>>,
 ) -> Result<impl Stream<Item = Result<FieldValue<'a>, FieldError>> + 'a, FieldError> {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let mut description = (*target).clone();
     description.extend(step("subscribe", id));
     describe(&ctx, &mut description)?;
+    let rows = row_type
+        .map(|ty| GeneratedRows::of(&ctx, &ty))
+        .transpose()?;
     let model = ctx.data::<Arc<Model>>()?.clone();
     let (request, work) = Request::new(Some(RowChanges {
         model: model.clone(),
@@ -78,6 +96,7 @@ pub async fn subscribe<'a>(
         work,
         db: ctx.data::<Arc<dyn Database>>()?.clone(),
         model,
+        rows,
     };
     call(
         &subscription.function,

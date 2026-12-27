@@ -10,14 +10,30 @@ use async_graphql::parser::types::{
     BaseType, FieldDefinition, InputValueDefinition, Type as SdlType, TypeDefinition, TypeKind,
     TypeSystemDefinition,
 };
+use async_graphql::{Name, Value};
+use rustgraphile_model::Model;
+
+use crate::resolve::database_of;
+use crate::rows::{GeneratedRows, row_resource};
+use crate::types::parent_json;
 
 /// Parses SDL and returns its type definitions as dynamic types, ready for `Plugin::types`.
 pub fn types_from_sdl(sdl: &str) -> Result<Vec<Type>, String> {
+    declared_types(sdl, None)
+}
+
+/// Like [`types_from_sdl`], where a field may also have the generated type of a table with a primary
+/// key, or a list of it. The parent object holds the primary key of such a row (see [`GeneratedRows`]).
+pub fn types_from_sdl_with_rows(sdl: &str, model: &Model) -> Result<Vec<Type>, String> {
+    declared_types(sdl, Some(model))
+}
+
+fn declared_types(sdl: &str, model: Option<&Model>) -> Result<Vec<Type>, String> {
     let document = async_graphql::parser::parse_schema(sdl).map_err(|err| err.to_string())?;
     let mut types = Vec::new();
     for definition in &document.definitions {
         if let TypeSystemDefinition::Type(definition) = definition {
-            types.push(convert(&definition.node)?);
+            types.push(convert(&definition.node, model)?);
         }
     }
     Ok(types)
@@ -73,7 +89,7 @@ fn field_definition(definition: &str) -> Result<FieldDefinition, String> {
     Err("expected one field definition".to_owned())
 }
 
-fn convert(definition: &TypeDefinition) -> Result<Type, String> {
+fn convert(definition: &TypeDefinition, model: Option<&Model>) -> Result<Type, String> {
     if definition.extend {
         return Err(format!(
             "`extend type {}` is not supported",
@@ -99,7 +115,7 @@ fn convert(definition: &TypeDefinition) -> Result<Type, String> {
                 out = out.implement(interface.node.to_string());
             }
             for field in &object.fields {
-                out = out.field(object_field(&field.node)?);
+                out = out.field(object_field(&field.node, model)?);
             }
             Type::Object(out)
         }
@@ -152,16 +168,19 @@ fn convert(definition: &TypeDefinition) -> Result<Type, String> {
     })
 }
 
-fn object_field(definition: &FieldDefinition) -> Result<Field, String> {
+fn object_field(definition: &FieldDefinition, model: Option<&Model>) -> Result<Field, String> {
     if !definition.arguments.is_empty() {
         return Err(arguments_error(definition));
     }
     let name = definition.name.node.to_string();
-    let mut field = Field::new(
-        name.clone(),
-        type_ref(&definition.ty.node),
-        read_parent_field(name),
-    );
+    let ty = type_ref(&definition.ty.node);
+    let mut field = match model.and_then(|model| row_resource(model, ty.type_name())) {
+        Some(resource) => {
+            let type_name = resource.type_name.clone();
+            Field::new(name.clone(), ty, read_parent_rows(name, type_name))
+        }
+        None => Field::new(name.clone(), ty, read_parent_field(name)),
+    };
     if let Some(d) = &definition.description {
         field = field.description(d.node.clone());
     }
@@ -198,6 +217,26 @@ fn type_ref(ty: &SdlType) -> TypeRef {
         base
     } else {
         TypeRef::NonNull(Box::new(base))
+    }
+}
+
+/// A resolver that reads the rows whose primary keys the parent JSON object holds under `name`.
+fn read_parent_rows(
+    name: String,
+    type_name: String,
+) -> impl Fn(ResolverContext<'_>) -> FieldFuture<'_> + Send + Sync + 'static {
+    let name = Name::new(name);
+    move |ctx| {
+        let (name, type_name) = (name.clone(), type_name.clone());
+        FieldFuture::new(async move {
+            let value = match parent_json(ctx.parent_value) {
+                Some(Value::Object(parent)) => parent.get(&name).cloned().unwrap_or_default(),
+                _ => Value::Null,
+            };
+            let rows = GeneratedRows::of(&ctx, &type_name)?;
+            rows.load(database_of(&ctx)?.as_ref(), value.into_json()?)
+                .await
+        })
     }
 }
 

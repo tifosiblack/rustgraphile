@@ -20,8 +20,8 @@ pub struct RowChange {
 }
 
 /// Whether the row that `change` names is visible to the session behind `db`. The session's role and
-/// claims apply, so row-level security applies too. A deleted row is never visible, since it is gone,
-/// and neither is a row that the change does not name. A subscriber should deliver a change only when
+/// claims apply, so row-level security applies too. A deleted row is never visible, since it is gone
+/// (see [`deletion_is_visible`]), and neither is a row that the change does not name. A subscriber should deliver a change only when
 /// this returns `Ok(true)`.
 pub async fn change_is_visible(
     db: &dyn Database,
@@ -53,6 +53,25 @@ pub async fn change_is_visible(
         keys.push((column.clone(), text));
     }
     let query = rustgraphile_sql::plan_row_visible(model, schema, table, &keys)
+        .map_err(|err| Error::new(err.to_string()))?;
+    let visible = run_query(db, &query)
+        .await
+        .map_err(|err| Error::new(err.to_string()))?;
+    Ok(visible == Some(Value::Bool(true)))
+}
+
+/// Whether the session behind `db` may learn that the row which `change` names was deleted. The row is
+/// gone, so row-level security can no longer be checked against it. The answer is therefore yes only
+/// when the session's role may read the key and no row-level security applies to it on this table.
+pub async fn deletion_is_visible(
+    db: &dyn Database,
+    model: &Model,
+    change: &RowChange,
+) -> Result<bool, Error> {
+    let Some((schema, table)) = change.table.split_once('.') else {
+        return Ok(false);
+    };
+    let query = rustgraphile_sql::plan_deletion_visible(model, schema, table)
         .map_err(|err| Error::new(err.to_string()))?;
     let visible = run_query(db, &query)
         .await

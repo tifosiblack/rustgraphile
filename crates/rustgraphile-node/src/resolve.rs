@@ -12,8 +12,8 @@ use rustgraphile_model::Model;
 use rustgraphile_schema::async_graphql::dynamic::{FieldValue, ResolverContext};
 use rustgraphile_schema::async_graphql::{Error as FieldError, ErrorExtensions, Value as GqlValue};
 use rustgraphile_schema::{
-    ClientInfo, Database, RequestAuth, RowChange, change_is_visible, execute_json, json_result,
-    query_json, required_row,
+    ClientInfo, Database, GeneratedRows, RequestAuth, RowChange, change_is_visible,
+    deletion_is_visible, execute_json, json_result, query_json, required_row,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -115,9 +115,14 @@ impl Request {
         received.await.map_err(|_| ended())
     }
 
-    /// The changes of `table`, named `table` or `schema.table`, from now on.
+    /// The changes of `table`, named `table` or `schema.table`, from now on. `unchecked_deletes` adds the
+    /// deletes that the subscriber's role may not be allowed to know about.
     #[napi]
-    pub fn row_changes(&self, table: String) -> napi::Result<ChangeStream> {
+    pub fn row_changes(
+        &self,
+        table: String,
+        unchecked_deletes: bool,
+    ) -> napi::Result<ChangeStream> {
         let changes = self
             .changes
             .as_ref()
@@ -135,6 +140,7 @@ impl Request {
         }
         Ok(ChangeStream {
             table: format!("{}.{}", resource.schema, resource.table),
+            unchecked_deletes,
             receiver: Mutex::new(changes.sender.subscribe()),
             work: self.work.clone(),
         })
@@ -145,6 +151,7 @@ impl Request {
 #[napi]
 pub struct ChangeStream {
     table: String,
+    unchecked_deletes: bool,
     receiver: Mutex<broadcast::Receiver<RowChange>>,
     work: mpsc::UnboundedSender<Work>,
 }
@@ -171,6 +178,9 @@ impl ChangeStream {
                 "primaryKey": change.primary_key,
             })
             .to_string();
+            if self.unchecked_deletes && change.operation == "DELETE" {
+                return Some(text);
+            }
             let (reply, visible) = oneshot::channel();
             self.work.send(Work::Visible { change, reply }).ok()?;
             if visible.await.ok()? {
@@ -219,9 +229,12 @@ async fn run(db: &dyn Database, model: &Model, access: Access, work: Work) {
             let _ = reply.send(text.to_string());
         }
         Work::Visible { change, reply } => {
+            let visible = match change.operation.as_str() {
+                "DELETE" => deletion_is_visible(db, model, &change).await,
+                _ => change_is_visible(db, model, &change).await,
+            };
             // A check that fails withholds the change.
-            let visible = change_is_visible(db, model, &change).await.unwrap_or(false);
-            let _ = reply.send(visible);
+            let _ = reply.send(visible.unwrap_or(false));
         }
     }
 }
@@ -266,28 +279,35 @@ pub async fn call(
     serde_json::from_str::<Reply>(&reply)?.checked()
 }
 
-/// Resolves a field with the resolver that `target` names.
+/// Resolves a field with the resolver that `target` names. `row_type` is the generated type of the
+/// field, if it has one: the resolver then returns primary keys.
 pub async fn resolve<'a>(
     ctx: ResolverContext<'a>,
     function: Arc<ResolveFunction>,
     target: Arc<Map<String, Value>>,
     access: Access,
+    row_type: Option<&str>,
 ) -> Result<Option<FieldValue<'a>>, FieldError> {
     let mut description = (*target).clone();
     describe(&ctx, &mut description)?;
     if let Some(row) = required_row(&ctx) {
         description.insert("row".to_owned(), GqlValue::into_json(row.clone())?);
     }
+    let rows = row_type.map(|ty| GeneratedRows::of(&ctx, ty)).transpose()?;
+    let db = ctx.data::<Arc<dyn Database>>()?.as_ref();
     let (request, mut work) = Request::new(None);
     let reply = call(
         &function,
         description,
         Some(request),
         &mut work,
-        ctx.data::<Arc<dyn Database>>()?.as_ref(),
+        db,
         ctx.data::<Arc<Model>>()?,
         access,
     )
     .await?;
-    Ok(json_result(reply.value))
+    match rows {
+        Some(rows) => rows.load(db, reply.value).await,
+        None => Ok(json_result(reply.value)),
+    }
 }
