@@ -2,6 +2,12 @@
   "name": "rustgraphile-darwin-x64",
   "version": "0.1.0",
   "description": "Rustgraphile native binary for macOS x64",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tifosiblack/rustgraphile.git",
+    "directory": "packages/rustgraphile-darwin-x64"
+  },
   "os": ["darwin"],
   "cpu": ["x64"],
   "files": ["rustgraphile"],

@@ -2,6 +2,12 @@
   "name": "rustgraphile-linux-x64-musl",
   "version": "0.1.0",
   "description": "Rustgraphile native binary for Linux x64 (musl)",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tifosiblack/rustgraphile.git",
+    "directory": "packages/rustgraphile-linux-x64-musl"
+  },
   "os": ["linux"],
   "cpu": ["x64"],
   "libc": ["musl"],
