@@ -10,6 +10,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
   is sent together with the statement it protects.
 - **Changed:** large lists take less CPU: rows share their keys when they are decoded, and a list's selection is resolved
   once instead of once per row.
+- **Changed:** the binary allocates memory with mimalloc, which takes less CPU per request and keeps more memory resident
+  (54 MB instead of 24 MB after a load of 1,000-row pages in one test). Building it compiles a C library.
 - **Added:** for library users, `Database::in_transaction`, which a connection without an open transaction can override
   to skip that savepoint. The default keeps the previous behaviour.
 

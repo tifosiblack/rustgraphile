@@ -21,6 +21,11 @@ use rustgraphile_server::{
 };
 use tokio::sync::broadcast;
 
+/// Decoding and completing rows allocates many small values. mimalloc serves them with less CPU than the
+/// system allocator, and keeps more memory resident.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// A GraphQL API generated from a PostgreSQL schema.
 #[derive(Debug, Parser)]
 #[command(name = "rustgraphile", version)]
