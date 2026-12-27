@@ -356,6 +356,42 @@ impl Planner<'_> {
         Ok(())
     }
 
+    /// The object a plugin field's resolver reads: its columns, keyed by their SQL names.
+    fn plugin_row(
+        &mut self,
+        resource: &ModelResource,
+        field: &PluginField,
+        alias: &str,
+        out: &mut String,
+    ) -> Result<(), PlanError> {
+        if field.columns.is_empty() {
+            out.push_str("'{}'::json");
+            return Ok(());
+        }
+        let columns = field
+            .columns
+            .iter()
+            .map(|column| {
+                let source = resource
+                    .fields
+                    .iter()
+                    .find(|f| &f.column == column)
+                    .ok_or_else(|| PlanError::UnknownField {
+                        table: resource.table.clone(),
+                        field: column.clone(),
+                    })?;
+                Ok(Selection {
+                    response_key: column.clone(),
+                    field: source.name.clone(),
+                    children: Vec::new(),
+                    args: None,
+                    call: Vec::new(),
+                })
+            })
+            .collect::<Result<Vec<_>, PlanError>>()?;
+        self.json_object(resource, alias, &columns, None, out)
+    }
+
     pub(super) fn field_value(
         &mut self,
         resource: &ModelResource,
@@ -370,6 +406,9 @@ impl Planner<'_> {
         if let Some(field) = resource.fields.iter().find(|f| f.name == sel.field) {
             out.push_str(&column_expr(alias, field));
             return Ok(());
+        }
+        if let Some(field) = resource.plugin_fields.iter().find(|f| f.name == sel.field) {
+            return self.plugin_row(resource, field, alias, out);
         }
         if let Some(function) = resource.computed.iter().find(|f| f.field_name == sel.field) {
             return self.computed_value(resource, function, alias, sel, out);

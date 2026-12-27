@@ -12,6 +12,13 @@ impl SmartTags {
     pub fn has(&self, name: &str) -> bool {
         self.0.contains_key(name)
     }
+
+    /// Every tag with its values, by name.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[String])> {
+        self.0
+            .iter()
+            .map(|(name, values)| (name.as_str(), values.as_slice()))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

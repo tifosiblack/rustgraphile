@@ -145,6 +145,16 @@ pub struct ModelResource {
     /// Relations between a relational interface and its types. They are hidden from the
     /// schema's fields, as in PostGraphile, but can still be filtered on.
     pub filter_relations: Vec<Relation>,
+    /// Fields that schema plugins add to the row type, with the columns their resolvers read.
+    /// `build_schema` fills it.
+    pub plugin_fields: Vec<PluginField>,
+}
+
+/// A field a schema plugin adds to a row type. Reads fetch `columns` (SQL names) for its resolver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginField {
+    pub name: String,
+    pub columns: Vec<String>,
 }
 
 /// The `@interface mode:relational` table that a table holds one type of. As in PostGraphile, the

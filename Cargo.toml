@@ -8,6 +8,7 @@ members = [
     "crates/rustgraphile-server",
     "crates/rustgraphile-plugins",
     "crates/rustgraphile-cli",
+    "crates/rustgraphile-node",
     "examples/custom-plugin",
 ]
 

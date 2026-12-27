@@ -10,6 +10,6 @@
   },
   "os": ["win32"],
   "cpu": ["x64"],
-  "files": ["rustgraphile.exe"],
+  "files": ["rustgraphile.exe", "rustgraphile.node"],
   "publishConfig": { "access": "public" }
 }

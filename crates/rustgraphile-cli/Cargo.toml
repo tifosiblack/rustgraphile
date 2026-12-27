@@ -17,6 +17,6 @@ rustgraphile-schema = { version = "0.4.0", path = "../rustgraphile-schema" }
 rustgraphile-plugins = { path = "../rustgraphile-plugins" }
 async-graphql = "7.2"
 rustgraphile-server = { version = "0.4.0", path = "../rustgraphile-server" }
-tokio = { workspace = true, features = ["macros", "parking_lot", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["macros", "net", "parking_lot", "rt-multi-thread", "signal", "sync"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

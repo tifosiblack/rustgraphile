@@ -1,0 +1,35 @@
+[package]
+name = "rustgraphile-node"
+description = "Rustgraphile as a native module for Node.js and Bun"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# Node provides the Node-API symbols, so nothing links outside of it. The tests run in Node and Bun (`tests/`).
+test = false
+doctest = false
+
+# The workspace forbids unsafe code, which the `#[napi]` macros generate. None is written by hand here.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+napi = { version = "3", default-features = false, features = ["napi6", "tokio_rt"] }
+napi-derive = "3"
+rustgraphile = { path = "../rustgraphile-cli" }
+rustgraphile-introspect = { path = "../rustgraphile-introspect" }
+rustgraphile-model = { path = "../rustgraphile-model" }
+rustgraphile-schema = { path = "../rustgraphile-schema" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+napi-build = "2"

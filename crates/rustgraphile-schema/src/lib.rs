@@ -14,6 +14,7 @@ mod functions;
 mod mutations;
 mod node;
 mod order;
+mod plugin;
 pub mod rate_limits;
 mod resolve;
 mod root;
@@ -29,7 +30,8 @@ pub use rate_limits::{ClientInfo, Limit, RateLimitsOptions, ensure_table};
 pub use uploads::{StoreFuture, UploadStore, UploadedFile};
 
 pub use order::{CustomOrderBy, OrderByPlugin, OrderValue};
-pub use sdl::types_from_sdl;
+pub use plugin::{RequestAuth, execute_json, json_result, query_json, required_row};
+pub use sdl::{field_from_sdl, subscription_field_from_sdl, types_from_sdl};
 pub use subscriptions::{RowChange, change_is_visible};
 
 /// The crates a plugin is written against, re-exported so that a plugin crate uses the same versions.
@@ -107,9 +109,27 @@ pub trait Plugin: Send + Sync + std::fmt::Debug {
         Vec::new()
     }
 
+    /// Extra root `Mutation` fields, with the same rules as [`query_fields`](Plugin::query_fields).
+    /// The server runs each mutation request in one transaction, which an error rolls back.
+    fn mutation_fields(&self, _model: &Model) -> Vec<Field> {
+        Vec::new()
+    }
+
     /// Extra fields for a table's object type, keyed by field name. A name the type already
     /// has fails the schema build, so plugins run in order and the first claim wins.
     fn object_fields(&self, _model: &Model, _resource: &ModelResource) -> Vec<(String, Field)> {
+        Vec::new()
+    }
+
+    /// The columns (SQL names) of `resource` that the resolver of `field`, one of this plugin's
+    /// [`object_fields`](Plugin::object_fields), reads. The row's query fetches them, and the
+    /// resolver gets them with [`required_row`].
+    fn required_columns(
+        &self,
+        _model: &Model,
+        _resource: &ModelResource,
+        _field: &str,
+    ) -> Vec<String> {
         Vec::new()
     }
 
@@ -190,6 +210,7 @@ pub struct UploadCount(pub usize);
 ///
 /// Requests must attach an `Arc<dyn Database>` via `Request::data`.
 pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema, SchemaError> {
+    let (model, mut plugin_fields) = plugin::with_object_fields(model, options)?;
     let recording = fast::Recording::start();
     let mut query = Object::new("Query")
         .implement("Node")
@@ -256,19 +277,12 @@ pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema
             }
             None => {
                 let mut object = types::object_type(&model, resource, &filters);
-                let mut taken = type_field_names(resource);
-                for plugin in &options.plugins {
-                    for (name, field) in plugin.object_fields(&model, resource) {
-                        plugin_extensions = true;
-                        if !taken.insert(name.clone()) {
-                            return Err(SchemaError(format!(
-                                "plugin `{}` adds field `{name}` to `{}`, which already has it",
-                                plugin.name(),
-                                resource.type_name
-                            )));
-                        }
-                        object = object.field(field);
-                    }
+                for field in plugin_fields
+                    .remove(&resource.type_name)
+                    .unwrap_or_default()
+                {
+                    plugin_extensions = true;
+                    object = object.field(field);
                 }
                 objects.push(object);
             }
@@ -350,6 +364,11 @@ pub fn build_schema(model: Arc<Model>, options: &SchemaOptions) -> Result<Schema
         mutation_fields.extend(parts.fields);
         mutation_inputs.extend(parts.inputs);
         mutation_payloads.extend(parts.payloads);
+    }
+    for plugin in &options.plugins {
+        let fields = plugin.mutation_fields(&model);
+        plugin_extensions |= !fields.is_empty();
+        mutation_fields.extend(fields);
     }
     let mutation_name: Option<&str> = (!mutation_fields.is_empty()).then_some("Mutation");
     let mut mutation = Object::new("Mutation");

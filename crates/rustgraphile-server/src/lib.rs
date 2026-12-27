@@ -27,9 +27,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use deadpool_postgres::{Manager, Object, Pool};
-use rustgraphile_schema::{ClientInfo, Database, QueryBatch, UploadCount};
+use rustgraphile_schema::{ClientInfo, Database, QueryBatch, RequestAuth, UploadCount};
 use serde::Deserialize;
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
@@ -147,12 +147,33 @@ pub fn router(state: AppState) -> Router {
 /// Serves until Ctrl-C, then finishes in-flight requests.
 pub async fn serve(state: AppState, addr: SocketAddr) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    serve_on(state, listener, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+}
+
+/// Ends when the server shuts down. axum waits for requests, and neither waits for WebSockets nor
+/// closes them.
+#[derive(Clone)]
+struct Closing(tokio::sync::watch::Receiver<bool>);
+
+/// Serves on `listener` until `shutdown` completes, then finishes in-flight requests and closes the
+/// WebSockets.
+pub async fn serve_on(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let (close, closing) = tokio::sync::watch::channel(false);
+    let app = router(state).layer(Extension(Closing(closing)));
     axum::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        let _ = close.send(true);
     })
     .await
 }
@@ -328,6 +349,7 @@ async fn graphql(
         .data(db)
         .data(UploadCount(uploads))
         .data(ClientInfo::new(ip, user_id))
+        .data(RequestAuth { role, claims })
         .data(QueryBatch::new());
     let schema = state.schema.load_full();
     let execution = schema.execute(request);
@@ -459,19 +481,33 @@ fn quote_literal(value: &str) -> String {
 /// cannot set headers on a WebSocket, and its subscriptions run as the connection's role.
 async fn graphql_ws(
     State(state): State<Arc<AppState>>,
+    closing: Option<Extension<Closing>>,
     protocol: GraphQLProtocol,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let schema = state.schema.load_full().as_ref().clone();
     upgrade
         .protocols(ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |stream| {
-            GraphQLWebSocket::new(stream, schema, protocol)
+        .on_upgrade(move |stream| async move {
+            let serving = GraphQLWebSocket::new(stream, schema, protocol)
                 .on_connection_init(move |payload| {
                     let state = state.clone();
                     async move { subscriber_data(&state, payload).await }
                 })
-                .serve()
+                .serve();
+            let closed = async {
+                match closing {
+                    // An error means that the server is gone, which is a shutdown too.
+                    Some(Extension(Closing(mut closing))) => {
+                        let _ = closing.wait_for(|closing| *closing).await;
+                    }
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = serving => {}
+                () = closed => {}
+            }
         })
 }
 
@@ -528,6 +564,7 @@ pub async fn subscriber_data(
     }
     let mut data = Data::default();
     data.insert(Arc::new(SubscriberConnection(client)) as Arc<dyn Database>);
+    data.insert(RequestAuth { role, claims });
     Ok(data)
 }
 
@@ -537,6 +574,11 @@ struct SubscriberConnection(deadpool_postgres::ClientWrapper);
 impl Database for SubscriberConnection {
     fn client(&self) -> &tokio_postgres::Client {
         &self.0
+    }
+
+    /// The role and claims are set for the session, not in a transaction.
+    fn in_transaction(&self) -> bool {
+        false
     }
 }
 

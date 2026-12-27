@@ -29,5 +29,6 @@ coverage/
 # Binaires compilés des sous-paquets npm
 packages/rustgraphile-*/rustgraphile
 packages/rustgraphile-*/rustgraphile.exe
+packages/rustgraphile-*/rustgraphile.node
 *.tar.gz
 *.zip

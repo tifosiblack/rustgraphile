@@ -5,6 +5,19 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+- **Added:** plugins written in TypeScript. The `rustgraphile` npm package now starts the server inside Node.js or Bun
+  (`createServer`), with typed plugins that rename and hide parts of the schema and add queries, mutations,
+  subscriptions, table fields, filter operators and `orderBy` values. Resolvers use the database with the role and claims
+  of the request. See [TypeScript plugins](docs/typescript-plugins.md). The platform packages also carry the native
+  module, so they are about twice as large.
+- **Added:** for library users, the `rustgraphile` crate is also a library that starts the server from its options
+  (`Server`, `CustomPlugins`), `serve_on` serves on a bound listener until a future completes, and plugin resolvers can
+  use `RequestAuth`, `query_json`, `execute_json`, `field_from_sdl` and `subscription_field_from_sdl`.
+  `Plugin::mutation_fields` adds root mutations.
+- **Fixed:** selecting a field that a Rust plugin adds with `object_fields` no longer fails with an unknown field error, and
+  such a field can take arguments. `Plugin::required_columns` names the columns its resolver reads.
+- **Fixed:** a server that shuts down through `serve` or `serve_on` closes its WebSockets. They stayed open as long as the
+  process ran.
 - **Fixed:** the npm binary for Linux x64 (glibc) and the Linux archives of the GitHub releases now start on Debian 12,
   the base of the `node:22` Docker image. They needed glibc 2.39.
 

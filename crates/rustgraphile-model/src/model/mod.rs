@@ -121,6 +121,7 @@ pub fn build_with_plugins(
             rate_limits: rate_limit_words(&r.tags),
             relational_base: None,
             filter_relations: Vec::new(),
+            plugin_fields: Vec::new(),
         });
     }
 

@@ -2,7 +2,7 @@
   "name": "rustgraphile",
   "version": "0.1.0",
   "type": "module",
-  "description": "Zero-config npm wrapper for the Rustgraphile binary",
+  "description": "Rustgraphile for Node.js and Bun: the server binary, and an API with TypeScript plugins",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -13,7 +13,10 @@
     "rustgraphile": "./bin/rustgraphile.mjs"
   },
   "exports": {
-    ".": "./src/resolve-binary.mjs"
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
   },
   "files": [
     "bin",
@@ -30,5 +33,6 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "types": "./src/index.d.mts"
 }
