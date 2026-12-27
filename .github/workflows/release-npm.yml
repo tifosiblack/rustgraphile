@@ -105,10 +105,10 @@ jobs:
             pkg=$(basename "$dir")
             cp "$dir"/* "packages/$pkg/"
             chmod +x "packages/$pkg/rustgraphile" 2>/dev/null || true
-            npm publish "packages/$pkg" --provenance --access public
+            npm publish "./packages/$pkg" --provenance --access public
           done
 
       - name: Publish meta-package
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish packages/rustgraphile --provenance --access public
+        run: npm publish ./packages/rustgraphile --provenance --access public

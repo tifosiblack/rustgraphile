@@ -3,7 +3,7 @@
 All notable changes to Rustgraphile are listed here. The project follows [semantic versioning](https://semver.org/)
 from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog describes.
 
-## Unreleased
+## 0.3.0
 
 - **Fixed:** a bulk `Replace` (`onConflict: Replace`) no longer resets the columns that an item leaves out. The row
   keeps its existing value, as the `fancy-mutations` plugin does. Two items with the same primary key in one `Replace`
@@ -15,6 +15,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
   the `RowChanges` example plugin sends only visible rows. It no longer sends deletes, since the row is gone.
 - **Added:** the Explorer expands an argument of an input object type into its fields, and a list of input objects into
   items that can be added and removed. A `$name` inside them is declared with the type of its field.
+- **Added:** the binary is published to npm as `rustgraphile`, with prebuilt packages for macOS, Linux (glibc and musl)
+  and Windows.
 
 ## 0.2.0
 
