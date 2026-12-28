@@ -302,7 +302,8 @@ is the build that trailed on these queries:
 Tried and dropped, as measured:
 
 - A cache of parsed documents: +1 to 2 % sequential, +0.6 % throughput.
-- LIMIT and OFFSET as literals: at most −0.08 ms, at the cost of one prepared statement per page size.
+- LIMIT and OFFSET as literals: at most −0.08 ms in this sequential test. Later adopted for usual page sizes, see
+  [below](#simpler-list-statements).
 - Generic plans (`plan_cache_mode = force_generic_plan`): `users-nested-3-levels` 18.7 ms.
 - `jsonb` instead of `json`: slower to build and to send.
 - To-one relations of a page as `LEFT JOIN LATERAL`, which lets PostgreSQL memoize repeated lookups:
@@ -310,6 +311,52 @@ Tried and dropped, as measured:
 
 `users-nested-3-levels` still trails by about 0.3 ms. A profile puts most of the server's time in decoding
 the JSON (21 %), completing the values (20 %), parsing the query (15 %) and serializing the response (9 %).
+
+## Simpler list statements
+
+Measured on a 4-core Linux virtual machine with the large dataset, PostgreSQL 16 on the same machine and `wrk` with 32
+connections. The order of the servers rotates between runs, and each value is the median of three.
+
+Requests per second before (0.5.2) and after, with all cores shared:
+
+| query | before | after | change |
+|---|---|---|---|
+| `lookup-by-id` | 15,233 | 18,331 | +20 % |
+| `list-50` | 7,690 | 11,613 | +51 % |
+| `list-20-with-author` | 6,013 | 9,229 | +53 % |
+| `page-1000` | 976 | 1,050 | +8 % |
+| `nested-100x5` | 1,324 | 1,761 | +33 % |
+| `nested-3-levels` | 736 | 896 | +22 % |
+| `many-to-many` | 865 | 1,181 | +37 % |
+| `three-roots` | 5,350 | 9,500 | +78 % |
+| `update-post` | 6,566 | 6,975 | +6 % |
+
+- **No row numbers unless they are read.** Only cursors and `hasNextPage` need `row_number()`. Other pages aggregate the
+  ordered rows as they come, without sorting them again.
+- **Usual page sizes as literals.** With `LIMIT $1`, PostgreSQL cannot tell that a page is small, prefers a plan for the
+  actual value and plans the statement again on every run. Sizes up to 100, and multiples of 50 up to 1,000, are now part
+  of the statement. Other sizes stay parameters, so that clients cannot fill the statement cache.
+- **Link-time optimization**, and rows of plain columns copied whole into the response, which saves hashing their keys.
+
+Against PostGraphile 5.3.0, with one core for each server, two for PostgreSQL and one for the client:
+
+| query | PostGraphile | Rustgraphile | ratio |
+|---|---|---|---|
+| `lookup-by-id` | 2,589 | 8,690 | 3.4× |
+| `list-50` | 1,803 | 4,885 | 2.7× |
+| `list-20-with-author` | 1,998 | 5,587 | 2.8× |
+| `page-1000` | 222 | 894 | 4.0× |
+| `nested-100x5` | 428 | 1,528 | 3.6× |
+| `nested-3-levels` | 238 | 803 | 3.4× |
+| `many-to-many` | 278 | 1,250 | 4.5× |
+| `three-roots` | 1,014 | 4,120 | 4.1× |
+| `total-count-1m` | 28 | 24 | 0.8× |
+| `role-lookup` | 1,354 | 6,625 | 4.9× |
+| `role-rls-list-20` | 980 | 3,936 | 4.0× |
+| `update-post` | 1,901 | 3,197 | 1.7× |
+| `create-post` | 3,172 | 4,611 | 1.5× |
+
+The exact count of 1,000,000 rows takes PostgreSQL the same work on both sides; its runs overlap.
 
 ## Caveats
 

@@ -336,6 +336,9 @@ fn complete(ty: &TypeRef, shape: &Shape<'_>, value: &Value) -> Option<Value> {
             (Value::Null, _) => Some(Value::Null),
             (_, Shape::Leaf) => Some(value.clone()),
             (Value::Object(row), Shape::Object { fields, repeated }) => {
+                if let Some(copied) = copy_row(row, fields) {
+                    return Some(Value::Object(copied));
+                }
                 let mut out = IndexMap::with_capacity(fields.len());
                 for (index, field) in fields.iter().enumerate() {
                     let value = match &field.source {
@@ -355,6 +358,34 @@ fn complete(ty: &TypeRef, shape: &Shape<'_>, value: &Value) -> Option<Value> {
             }
             _ => None,
         },
+    }
+}
+
+/// A copy of `row` when it already is the completed object: it holds exactly the selected fields, in
+/// order, and all of them are leaves. Copying the map whole does not hash its keys again.
+fn copy_row(
+    row: &IndexMap<Name, Value>,
+    fields: &[PlannedField<'_>],
+) -> Option<IndexMap<Name, Value>> {
+    let complete = row.len() == fields.len()
+        && row.iter().zip(fields).all(|((name, value), field)| {
+            *name == field.key
+                && match &field.source {
+                    Source::Row(plan) => matches!(plan.shape, Shape::Leaf) && fits(plan.ty, value),
+                    Source::TypeName(_) => false,
+                }
+        });
+    complete.then(|| row.clone())
+}
+
+/// Whether the leaf `value` completes as `ty` unchanged, as [`complete`] would.
+fn fits(ty: &TypeRef, value: &Value) -> bool {
+    match (ty, value) {
+        (TypeRef::NonNull(_), Value::Null) => false,
+        (TypeRef::NonNull(inner), _) => fits(inner, value),
+        (_, Value::Null) | (TypeRef::Named(_), _) => true,
+        (TypeRef::List(inner), Value::List(items)) => items.iter().all(|item| fits(inner, item)),
+        (TypeRef::List(_), _) => false,
     }
 }
 
