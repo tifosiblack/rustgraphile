@@ -22,12 +22,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Both on Intel: the arm64 runners are often out of capacity, which cancels the release.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             pkg: rustgraphile-darwin-arm64
             bin: rustgraphile
             lib: librustgraphile_node.dylib
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             pkg: rustgraphile-darwin-x64
             bin: rustgraphile
@@ -109,6 +110,15 @@ jobs:
       - name: Ensure executable bit (Unix)
         if: runner.os != 'Windows'
         run: chmod +x dist/${{ matrix.bin }}
+
+      # Apple silicon refuses to run or load an arm64 file without a valid signature.
+      - name: Check the architecture and signature of the macOS files
+        if: runner.os == 'macOS'
+        run: |
+          for file in dist/${{ matrix.bin }} dist/rustgraphile.node; do
+            lipo "$file" -verify_arch ${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'x86_64' }}
+            if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then codesign --verify --verbose "$file"; fi
+          done
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7
