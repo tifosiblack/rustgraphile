@@ -11,7 +11,7 @@ mod watch;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use async_graphql::dynamic::Schema;
@@ -187,16 +187,77 @@ struct GraphqlBody {
     extensions: Option<serde_json::Value>,
 }
 
-/// The pooled connection of one request.
+/// How the request left its connection, which decides what happens to it afterwards.
+#[derive(Clone, Copy, PartialEq)]
+enum Release {
+    /// The request did not finish, for example because the client disconnected. Its transaction, with
+    /// its role and claims, may still be open.
+    Unfinished,
+    /// The request finished and left nothing open.
+    Clean,
+    /// The connection must not be used again.
+    Discard,
+}
+
+/// The pooled connection of one request. It goes back to the pool only once no transaction is open on
+/// it, however the request ends: axum drops the request's future when the client disconnects, so code
+/// after an `await` may never run.
 struct PooledConnection {
-    client: Object,
+    /// Present until the connection is dropped.
+    client: Option<Object>,
     /// The request runs in a transaction, opened before its execution starts.
     transactional: bool,
+    release: Mutex<Release>,
+}
+
+impl PooledConnection {
+    fn new(client: Object, transactional: bool) -> Self {
+        Self {
+            client: Some(client),
+            transactional,
+            release: Mutex::new(Release::Unfinished),
+        }
+    }
+
+    fn pooled(&self) -> &Object {
+        self.client.as_ref().expect("present until drop")
+    }
+
+    fn release_as(&self, release: Release) {
+        *self.release.lock().unwrap_or_else(|err| err.into_inner()) = release;
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        let Some(client) = self.client.take() else {
+            return;
+        };
+        let release = *self
+            .release
+            .get_mut()
+            .unwrap_or_else(|err| err.into_inner());
+        match (release, tokio::runtime::Handle::try_current()) {
+            (Release::Clean, _) => {}
+            // The task keeps the connection out of the pool until the rollback is done. A statement
+            // that is still running finishes first.
+            (Release::Unfinished, Ok(runtime)) => {
+                runtime.spawn(async move {
+                    if let Err(err) = client.batch_execute("ROLLBACK").await {
+                        tracing::warn!("closing the connection of an unfinished request: {err}");
+                        drop(Object::take(client));
+                    }
+                });
+            }
+            // Closing the connection rolls its transaction back.
+            _ => drop(Object::take(client)),
+        }
+    }
 }
 
 impl Database for PooledConnection {
     fn client(&self) -> &tokio_postgres::Client {
-        &self.client
+        self.pooled()
     }
 
     /// Reuses statements prepared earlier on the same pooled connection.
@@ -211,7 +272,7 @@ impl Database for PooledConnection {
                 + 'a,
         >,
     > {
-        Box::pin(self.client.prepare_cached(sql))
+        Box::pin(self.pooled().prepare_cached(sql))
     }
 
     fn in_transaction(&self) -> bool {
@@ -315,10 +376,7 @@ async fn graphql(
         && claims.is_empty()
         && state.statement_timeout_ms.is_none());
     let connection = match state.pool.get().await {
-        Ok(client) => Arc::new(PooledConnection {
-            client,
-            transactional,
-        }),
+        Ok(client) => Arc::new(PooledConnection::new(client, transactional)),
         Err(err) => {
             tracing::error!("pool error: {err}");
             return error(StatusCode::SERVICE_UNAVAILABLE, "database unavailable");
@@ -358,16 +416,14 @@ async fn graphql(
             match tokio::time::timeout(std::time::Duration::from_millis(ms), execution).await {
                 Ok(response) => response,
                 Err(_) => {
+                    // A cancel can arrive after the statement has finished and hit the next request on this
+                    // connection, so the connection leaves the pool instead of being reused.
+                    connection.release_as(Release::Discard);
                     let _ = connection
                         .client()
                         .cancel_token()
                         .cancel_query(rustgraphile_introspect::tls_connector())
                         .await;
-                    // A cancel can arrive after the statement has finished and hit the next request on this
-                    // connection, so the connection leaves the pool instead of being reused.
-                    if let Ok(pooled) = Arc::try_unwrap(connection) {
-                        drop(deadpool_postgres::Object::take(pooled.client));
-                    }
                     return error(StatusCode::GATEWAY_TIMEOUT, "request timed out");
                 }
             }
@@ -389,6 +445,7 @@ async fn graphql(
             return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     }
+    connection.release_as(Release::Clean);
     Json(response).into_response()
 }
 
