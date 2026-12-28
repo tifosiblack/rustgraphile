@@ -5,6 +5,11 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+- **Fixed:** a request that a client abandons, by disconnecting before the response, no longer leaves its transaction open
+  on the pooled connection. The next request on that connection could run with the abandoned request's role and claims, or
+  see its uncommitted writes. The transaction is now rolled back before the connection is reused. All earlier versions,
+  including the npm package, are affected.
+
 ## 0.5.1
 
 - **Changed:** the npm packages are published with trusted publishing: a short-lived credential, tied to the release

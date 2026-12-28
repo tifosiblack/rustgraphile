@@ -1,6 +1,7 @@
 //! HTTP-level tests against the fixture database, including RLS through JWT claims.
 
 use std::sync::Arc;
+use std::task::Poll;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -526,4 +527,52 @@ async fn the_login_settings_are_served_only_when_configured() {
     let (status, body) = get(&router(state), "/auth-config").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("https://issuer.example/authorize"), "{body}");
+}
+
+/// Polls `future` until it completes or has been polled `polls` times, then drops it, as axum drops a
+/// request whose client disconnects. True when it completed.
+async fn abandon_after<T>(future: impl Future<Output = T>, polls: usize) -> bool {
+    let mut future = std::pin::pin!(future);
+    let mut done = 0;
+    std::future::poll_fn(|cx| {
+        done += 1;
+        match future.as_mut().poll(cx) {
+            Poll::Ready(_) => Poll::Ready(true),
+            Poll::Pending if done >= polls => Poll::Ready(false),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
+/// A client can disconnect at any point of its request. Whatever the point, the next request on the
+/// same connection must not run with its role and claims, nor see its uncommitted writes.
+#[tokio::test]
+async fn an_abandoned_request_leaves_nothing_on_its_connection() {
+    let mut state = state(false, None, None).await;
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    state.pool = create_pool(&url, 1).expect("pool");
+    state.default_role = None;
+    state.statement_timeout_ms = None;
+    let app = router(state);
+    let bearer = token(json!({ "role": "rustgraphile_user", "user_id": 1, "exp": 4102444800_u64 }));
+    // The duplicate name fails the request, so it commits nothing even when it completes.
+    let write = r#"mutation {
+        a: createTag(input: { tag: { name: "abandoned" } }) { clientMutationId }
+        b: createTag(input: { tag: { name: "abandoned" } }) { clientMutationId }
+    }"#;
+    for query in ["{ me }", write] {
+        let mut abandoned = 0;
+        while !abandon_after(graphql(&app, query, Some(&bearer)), abandoned + 1).await {
+            abandoned += 1;
+            let next = r#"{ me tagByName(name: "abandoned") { name } }"#;
+            let (_, body) = graphql(&app, next, None).await;
+            assert_eq!(
+                body,
+                json!({ "data": { "me": {}, "tagByName": null } }),
+                "after {query} was dropped at poll {abandoned}"
+            );
+        }
+        assert!(abandoned > 1, "{query} was never dropped midway");
+    }
 }
