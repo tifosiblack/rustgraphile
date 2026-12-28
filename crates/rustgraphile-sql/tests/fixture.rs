@@ -442,3 +442,29 @@ async fn related_filters_match_by_quantifier() {
         assert_eq!(usernames(&data), expected, "{quantifier:?}");
     }
 }
+
+/// Usual page sizes are part of the statement, so PostgreSQL can reuse its plan. Any other size is a
+/// parameter: otherwise a client could prepare one statement per size.
+#[tokio::test]
+async fn only_usual_page_sizes_are_written_into_the_statement() {
+    let (model, _client) = setup().await;
+    let selection = vec![sel("nodes", vec![sel("username", vec![])])];
+    let plan = |limit: i64, offset: i64| {
+        let page = Page {
+            limit: Some(limit),
+            offset: Position::Start(offset),
+            ..Default::default()
+        };
+        plan_connection(&model, "public", "users", page, &selection).expect("plan")
+    };
+    for (limit, offset, params) in [
+        (50, 0, vec![]),
+        (1000, 0, vec![]),
+        (101, 0, vec![Param::Int(101)]),
+        (1050, 0, vec![Param::Int(1050)]),
+        (50, 7, vec![Param::Int(7)]),
+    ] {
+        assert_eq!(plan(limit, offset).params, params, "{limit} from {offset}");
+    }
+    assert!(!plan(50, 0).sql.contains("row_number"));
+}

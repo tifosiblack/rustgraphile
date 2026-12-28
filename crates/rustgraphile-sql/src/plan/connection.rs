@@ -378,12 +378,15 @@ impl Planner<'_> {
             Some(alias) => format!("{alias}.\"__total\""),
             None => format!("(SELECT count(*) FROM {source} AS {page_alias} WHERE {where_page})"),
         };
+        // A forward page needs its rows numbered only for cursors, and to leave out the row read past
+        // the page. Otherwise it reads the ordered rows as they come.
+        let numbered = backward || wants_cursor || (wants_next && page.limit.is_some());
         // A correlated subquery runs once per parent row, so its LIMIT and OFFSET page each parent's
         // rows on their own. Each window numbers only the rows that remain after LIMIT and OFFSET:
         // numbering before OFFSET would number every skipped row, so deep pages would cost more than
         // the page.
         let window = if let (true, Some(last)) = (reverse, page.last) {
-            let last = format!("{}::bigint", self.param(Param::Int(last)));
+            let last = self.page_size(last);
             let reverse = if scope.keeps_order && scope.order.is_empty() {
                 format!("ORDER BY {page_alias}.\"ordinality\" DESC")
             } else {
@@ -449,9 +452,7 @@ impl Planner<'_> {
             }
         } else {
             let offset = self.position(page.offset, &total);
-            let limit = page
-                .limit
-                .map(|limit| format!("{}::bigint", self.param(Param::Int(limit))));
+            let limit = page.limit.map(|limit| self.page_size(limit));
             // Without a limit the page holds every remaining row. With one, one extra row tells
             // whether rows follow the page.
             let (limit_clause, keep, has_next) = match &limit {
@@ -463,12 +464,23 @@ impl Planner<'_> {
                 ),
                 Some(limit) => (format!(" LIMIT {limit}"), String::new(), String::new()),
             };
+            let offset_clause = match page.offset {
+                Position::Start(0) => String::new(),
+                _ => format!(" OFFSET {offset}"),
+            };
+            let rows = format!(
+                "SELECT {page_alias}.* FROM {source} AS {page_alias} WHERE {where_page}{}{limit_clause}{offset_clause}",
+                ordered(&order_by)
+            );
             Window {
-                page: format!(
-                    "SELECT {page_alias}.*, {offset} + row_number() OVER ({order_by}) AS \"__ord\" \
-                     FROM (SELECT {page_alias}.* FROM {source} AS {page_alias} WHERE {where_page}{}{limit_clause} OFFSET {offset}) AS {page_alias}",
-                    ordered(&order_by)
-                ),
+                page: if numbered {
+                    format!(
+                        "SELECT {page_alias}.*, {offset} + row_number() OVER ({order_by}) AS \"__ord\" \
+                         FROM ({rows}) AS {page_alias}"
+                    )
+                } else {
+                    rows
+                },
                 keep,
                 has_next,
                 has_prev: format!("{offset} > 0"),
@@ -489,13 +501,16 @@ impl Planner<'_> {
         let end_cursor = position("max");
         // Rows aggregate in page order. Sorting by the page's own columns lets PostgreSQL see that
         // the page already arrives in that order and skip the sort; other keys sort by position.
-        let rows_order = if !reverse
+        let rows_order = if !numbered {
+            // An aggregate reads the rows of an ordered subquery in their order.
+            String::new()
+        } else if !reverse
             && !order_by.is_empty()
             && scope.order.iter().all(|k| k.related.is_none())
         {
-            order_by.clone()
+            format!(" {order_by}")
         } else {
-            format!("ORDER BY {page_alias}.\"__ord\"")
+            format!(" ORDER BY {page_alias}.\"__ord\"")
         };
 
         let pairs = self.connection_pairs(
@@ -553,7 +568,7 @@ impl Planner<'_> {
                 "nodes" => {
                     let mut node = String::new();
                     self.object(resource, page_alias, &sel.children, &mut node)?;
-                    format!("coalesce(json_agg({node} {rows_order}){keep}, '[]'::json)")
+                    format!("coalesce(json_agg({node}{rows_order}){keep}, '[]'::json)")
                 }
                 "edges" => {
                     let mut edge = Vec::new();
@@ -580,7 +595,7 @@ impl Planner<'_> {
                         edge.push(format!("{}, {value}", lit(&edge_sel.response_key)));
                     }
                     format!(
-                        "coalesce(json_agg(json_build_object({}) {rows_order}){keep}, '[]'::json)",
+                        "coalesce(json_agg(json_build_object({}){rows_order}){keep}, '[]'::json)",
                         edge.join(", ")
                     )
                 }
@@ -632,9 +647,23 @@ struct ConnectionValues<'a> {
 }
 
 impl Planner<'_> {
+    /// A page size as SQL. The usual sizes are written into the statement: with the size as a
+    /// parameter, PostgreSQL cannot tell that the page is small and plans the statement again on every
+    /// run. Other sizes stay parameters, so that clients cannot fill the statement cache with one
+    /// statement per size.
+    fn page_size(&mut self, size: i64) -> String {
+        if (0..=100).contains(&size) || (size <= 1000 && size > 0 && size % 50 == 0) {
+            format!("{size}::bigint")
+        } else {
+            format!("{}::bigint", self.param(Param::Int(size)))
+        }
+    }
+
     /// `position` as an SQL row offset. A position from the end reads `total`, the row count.
     fn position(&mut self, position: Position, total: &str) -> String {
         match position {
+            // The first page is its own statement, which PostgreSQL can plan once and reuse.
+            Position::Start(0) => "0::bigint".to_owned(),
             Position::Start(n) => format!("{}::bigint", self.param(Param::Int(n))),
             Position::End(k) => format!(
                 "greatest({total} - {}::bigint, 0)",

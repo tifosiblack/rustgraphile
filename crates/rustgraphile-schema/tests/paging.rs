@@ -207,3 +207,48 @@ async fn page_info_reads_past_the_page_without_keeping_the_extra_row() {
     reversed.sort_unstable_by(|a, b| b.cmp(a));
     assert_eq!(row_ids(&descending["allUsers"]["nodes"]), reversed[n - 2..]);
 }
+
+/// A page read without cursors or page info skips the row numbering, and its size may be written into
+/// the statement. Its rows must be those of the numbered page, in the same order.
+#[tokio::test]
+async fn plain_pages_return_the_rows_of_numbered_pages() {
+    for (args, nested) in [
+        ("first: 2", "first: 2"),
+        ("first: 101", "first: 101"),
+        ("first: 0", "first: 0"),
+        ("first: 2, offset: 1", "first: 2, offset: 1"),
+        (
+            "first: 3, orderBy: [USERNAME_DESC]",
+            "first: 3, orderBy: [ROW_ID_DESC]",
+        ),
+        ("offset: 1, orderBy: [USERNAME_ASC]", "offset: 1"),
+    ] {
+        let query = format!(
+            "{{ plain: allUsers({args}) {{
+                    nodes {{ rowId username postsByAuthorId({nested}) {{ nodes {{ rowId }} }} }}
+                }}
+                numbered: allUsers({args}) {{
+                    edges {{ cursor node {{ rowId username
+                        postsByAuthorId({nested}) {{ edges {{ cursor node {{ rowId }} }} }} }} }}
+                }} }}"
+        );
+        let data = run(&query).await;
+        let numbered: Vec<Value> = data["numbered"]["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .map(|edge| {
+                let mut node = edge["node"].clone();
+                let posts: Vec<Value> = node["postsByAuthorId"]["edges"]
+                    .as_array()
+                    .expect("edges")
+                    .iter()
+                    .map(|edge| edge["node"].clone())
+                    .collect();
+                node["postsByAuthorId"] = serde_json::json!({ "nodes": posts });
+                node
+            })
+            .collect();
+        assert_eq!(data["plain"]["nodes"], Value::Array(numbered), "{args}");
+    }
+}
