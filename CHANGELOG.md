@@ -5,6 +5,8 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+## 0.6.0
+
 - **Changed:** lists cost PostgreSQL less: rows are numbered only when cursors or `hasNextPage` need it, and the usual page
   sizes (up to 100, and multiples of 50 up to 1,000) are part of the prepared statement, so its plan is reused.
 - **Changed:** the server takes less CPU per request: release builds are optimized across crates (link-time
