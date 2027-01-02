@@ -5,6 +5,9 @@ from 1.0.0. Before 1.0, a minor version may change behaviour that the changelog 
 
 ## Unreleased
 
+- **Changed:** the minimum supported Rust version is 1.101, up from 1.95. It applies to building from source and to Rust
+  plugins; the released binaries, the container image and the npm package are not affected.
+
 ## 0.7.0
 
 - **Changed:** the minimum supported Rust version is 1.95, up from 1.89. It applies to building from source and to Rust

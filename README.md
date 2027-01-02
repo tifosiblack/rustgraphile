@@ -58,7 +58,7 @@ Open <http://127.0.0.1:5678> for the Explorer, or send queries to `POST /graphql
   ```
 
   To build the image yourself, see [docs/docker.md](docs/docker.md).
-- **From source.** Requires Rust 1.95 or newer. The GraphiQL page is embedded as built HTML, so Node.js is not needed:
+- **From source.** Requires Rust 1.101 or newer. The GraphiQL page is embedded as built HTML, so Node.js is not needed:
 
   ```sh
   cargo install --git https://github.com/tifosiblack/rustgraphile rustgraphile
