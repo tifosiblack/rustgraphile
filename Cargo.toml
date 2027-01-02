@@ -16,7 +16,7 @@ members = [
 version = "0.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.95"
+rust-version = "1.101"
 
 [workspace.dependencies]
 async-graphql = "7.2"
